@@ -29,7 +29,8 @@ automation authenticates as its own bot and needs an administrator-assigned
    role with the same key grants no machine-management authority.
 6. Register a resource type, such as `report`. For a nonempty demonstration, an
    administrator can place a customer-role grant on the `quarterly` resource
-   through the Management API. This template creates no grant itself.
+   from the dashboard (**Access control → Resources**) or through the Management
+   API. This template creates no grant itself.
 
 ## Environment and commands
 
