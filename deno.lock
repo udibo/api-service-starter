@@ -24,8 +24,8 @@
     "jsr:@std/testing@^1.0.19": "1.0.20",
     "jsr:@std/testing@^1.0.20": "1.0.20",
     "jsr:@udibo/http-error@~0.11.1": "0.11.1",
-    "jsr:@udibo/juniper@~0.16.2": "0.16.2",
-    "jsr:@udibo/oauth2@0.5": "0.5.0",
+    "jsr:@udibo/juniper@~0.17.1": "0.17.1",
+    "jsr:@udibo/oauth2@0.8": "0.8.0",
     "npm:@babel/core@^7.29.7": "7.29.7",
     "npm:@opentelemetry/api@^1.9.1": "1.9.1",
     "npm:@testing-library/react@^16.3.3": "16.3.3_@testing-library+dom@10.4.1_@types+react@19.3.0_react@19.3.0_react-dom@19.3.0",
@@ -35,8 +35,8 @@
     "npm:esbuild@~0.25.5": "0.25.12",
     "npm:esbuild@~0.28.2": "0.28.2",
     "npm:global-jsdom@30": "30.0.0_jsdom@30.0.1",
-    "npm:hono@^4.13.7": "4.13.8",
-    "npm:hono@^4.7.0": "4.13.8",
+    "npm:hono@^4.13.7": "4.13.7",
+    "npm:hono@^4.7.0": "4.13.7",
     "npm:isbot@^5.2.2": "5.2.2",
     "npm:quick-lru@^7.3.0": "7.3.0",
     "npm:react-dom@^19.2.8": "19.3.0_react@19.3.0",
@@ -128,8 +128,8 @@
         "jsr:@std/http"
       ]
     },
-    "@udibo/juniper@0.16.2": {
-      "integrity": "9daeb08ad990f140df89ccce945c051945dd941588d85899115f3e5ecd72c39d",
+    "@udibo/juniper@0.17.1": {
+      "integrity": "712ab8a5464d06aea9f2e0c2bac2e0f987ca726c3b8f8ac38600f91ea242030f",
       "dependencies": [
         "jsr:@deno/esbuild-plugin",
         "jsr:@std/async@^1.5.0",
@@ -155,8 +155,8 @@
         "npm:react@^19.2.8"
       ]
     },
-    "@udibo/oauth2@0.5.0": {
-      "integrity": "936c2acf72fc9612713db58a1ceeff84eb2fc776f7def0782bb6fa43bdbbc681",
+    "@udibo/oauth2@0.8.0": {
+      "integrity": "8467ed507d7bb2318b1d719ed85350f0659df13a80171b07cbce810bf3d93d0f",
       "dependencies": [
         "jsr:@std/assert",
         "jsr:@std/async@^1.4.0",
@@ -703,8 +703,8 @@
         "@babel/types"
       ]
     },
-    "baseline-browser-mapping@2.11.22": {
-      "integrity": "sha512-pWc4w51fBFd7mav43/zKRC+RI6f4yfzQoVlfvE8dECePyfkn1bzLp01Fj0QACcyCZyFhiEMyD2qScfKRWgWibA==",
+    "baseline-browser-mapping@2.11.23": {
+      "integrity": "sha512-le521dGVfxM7yRX0EikCoSz+rOK+hHzdDt/E7mG1jOJB/6WAAUuwVroLwaB7ApaUsz5Q0kFlDXLSA9MheUIfRQ==",
       "bin": true
     },
     "bidi-js@1.1.0": {
@@ -849,8 +849,8 @@
         "jsdom"
       ]
     },
-    "hono@4.13.8": {
-      "integrity": "sha512-/Gng7NfoykZl2pjukW5Z6+8Yxm3BPRf86GTbQnt0SbySkvax4fyL4H3HhY1cCpBGmiW9XDRFzRV+CXK2W8QudQ=="
+    "hono@4.13.7": {
+      "integrity": "sha512-c8/gF9ac8Y78/agExVocyLevgR+JlpNB444Py0FSX8pJoPdYUfUzRcXtYEYGwt6l19qIlVZPN5Mfsw9jFShmQQ=="
     },
     "html-encoding-sniffer@6.0.0": {
       "integrity": "sha512-CV9TW3Y3f8/wT0BRFc1/KAVQ3TUHiXmaAb6VW9vtiMFf7SLoMd1PdAc4W3KFOFETBJUb90KatHqlsZMWV+R9Gg==",
@@ -1069,8 +1069,8 @@
       "jsr:@std/assert@^1.0.19",
       "jsr:@std/async@^1.4.0",
       "jsr:@std/testing@^1.0.19",
-      "jsr:@udibo/juniper@~0.16.2",
-      "jsr:@udibo/oauth2@0.5",
+      "jsr:@udibo/juniper@~0.17.1",
+      "jsr:@udibo/oauth2@0.8",
       "npm:hono@^4.13.7"
     ]
   }
