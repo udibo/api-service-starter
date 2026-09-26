@@ -31,50 +31,97 @@ Then follow the [README](README.md) to point it at your tenant.
 
 ## Rename
 
-- **Your permission.** `reports:read` is the permission `main.ts` requires on
-  `/reports` and appears in the README's tenant setup.
-- **The resource type.** `REPORT_RESOURCE_TYPE` in your environment names the
-  type your tenant registers; the README uses `report`.
+- **Your permissions and resource type.** `vocabulary.ts` names them:
+  `REPORTS_READ`, `REPORTS_WRITE` and `REPORT_TYPE`. Rename them there, and
+  register the new names in your tenant.
+- **Your origin.** `API_URL` is the audience your tenant's application
+  registration names; change both together.
+- **The service name.** `OTEL_SERVICE_NAME` in `.env` and the `Dockerfile`, and
+  `service` in the `GET /` answer in `app.ts`.
 
 ## Replace
 
-- **The `/reports` handler.** It answers a fixed sample. Replace it with your
-  storage, and keep the rule that every query is scoped to
-  `API_ORGANIZATION_ID`.
-- **`report.ts`.** It prints who holds grants on one resource. Keep the shape —
-  its own machine credential, a scope allowlist, never a user's token — and
-  replace what it does with the answer.
+- **Reports.** `db/schema.ts` is the table, `data/reports.ts` the queries and
+  `app.ts` the routes. Replace them with yours, and keep two rules: every row
+  has an organization id, and every query filters by the one in the caller's
+  token. After changing the schema, generate a migration with
+  `deno task db:generate <name>`, and make `seedRowsToProbe` in `routes.test.ts`
+  add one of your rows in place of a report.
+- **`report.ts`.** It prints who holds grants on one report. Keep the shape —
+  its own machine credential, a scope allowlist, one administrator-assigned
+  permission, never a person's token — and replace what it does with the answer.
+
+## Delete
+
+- **`demo.ts`**, once you have a tenant, with the `demo` task in `deno.json` and
+  the `deno task demo` tests in `app.test.ts`, and `demo.ts` in the `build`
+  task.
+- **`token.ts`**, once you have a client of your own, with the `token` task and
+  its test, and `token.ts` in the `build` task.
+- **`db/seed.ts`**, once you have real data, with the `db:seed` task and its
+  test. `demo.ts` seeds through it, so delete the two together or keep both.
 
 ## Keep
 
-- **The resource server in `main.ts`.** Local token checks against your tenant's
-  JWKS, the `openid` scope, the permission, and the organization compared by id,
-  never by slug.
+- **The default-deny shape of `app.ts`.** `/healthz` and `/` come before the
+  protected routes are mounted; everything after `app.route("/", api)` requires
+  a person's token with `openid` that names an organization. Add your routes to
+  `api` above the mount, each with its own permission check. Add a public route
+  only above the mount, and list it in `routes.test.ts` in the same change: that
+  test fails when any other route answers without a token, or answers a member
+  who holds no permission. A route that takes a parameter, such as
+  `/projects/:id`, also needs a row that its `seedRowsToProbe` adds and a path
+  to it, so the test calls the route on a row that exists.
+- **The organization from the token, by id.** Never read it from the URL, the
+  body or a slug.
+- **The live check on one report.** A grant on a single report never rides a
+  token, so `GET /reports/:id` asks your tenant. Unknown reports, other
+  organizations' reports and reports the caller may not read all answer the same
+  `404`.
 - **The host and origin checks.** They refuse requests addressed to any other
-  host and cross-origin browser calls.
-- **`env.ts` and `config.ts`.** A missing value fails the boot, and an issuer or
-  resource URL that is not HTTPS (or loopback in development) is refused.
+  host and browser calls from other sites. `/healthz` sits above them so a load
+  balancer can probe it by address.
+- **`env.ts` and `config.ts`.** A missing value stops the boot with one line
+  naming every problem, and an issuer or origin that is not HTTPS (or loopback
+  in development) is refused.
+- **`clockSkewSeconds = 0`.** See [`docs/why.md`](docs/why.md) for what it
+  costs.
 
 ## Tests
 
-Keep `app.test.ts`: `deno task test` runs this starter's own tests, and they
-come with the fork. They start the API against a fake tenant from
-`@udibo/oauth2/testing` and cover the permission, the organization boundary, the
-slug that spells another organization's id, the `openid` scope, the audience and
-the read-only method. They need nothing but Deno.
+`deno task test` runs this API's own tests, and they come with the fork. They
+start the API against a stand-in tenant from `@udibo/oauth2/testing` and a
+throwaway database on the Postgres in `DATABASE_URL`, and cover the permissions,
+the organization boundary, the slug that spells another organization's id, the
+per-report grant, the `openid` scope, the audience, the methods each route
+declares, the host and origin checks and the boot's refusals. They also run
+`deno task demo` and check every curl it prints, drive `deno task token` through
+a browser sign-in, and run the seed twice to show it adds to one organization
+once. `routes.test.ts` is the default-deny check: it calls every route with no
+token and as a member who holds no permission, on a row that exists for each
+route that takes a parameter.
 
-The fake answers what an app asks a tenant for — sign-in, introspection,
+The stand-in answers what an API asks a tenant for — sign-in, tokens, JWKS,
 UserInfo, memberships and `/api/check` — and Udibo runs one contract suite
 against both it and the real identity service, so the two answer alike. It does
-not model your tenant's resource-grants API, so `report.ts` is not in it; test
-that against a real tenant.
+not issue machine credentials or answer your tenant's resource-grants API, so
+`report.ts` is not in it; test that against a real tenant.
 
 ## What is where
 
 ```text
-env.ts               # reads and validates the environment
+app.ts               # the API: public routes, then the protected ones
+main.ts              # serves app.ts                          -> deno task serve
 config.ts            # the API's settings, read once at startup
-main.ts              # the Hono app: host checks, resource server, /reports
-report.ts            # the reporting command               -> deno task report
-app.test.ts          # this API's own tests                 -> deno task test
+env.ts               # reads settings and reports every problem at once
+vocabulary.ts        # permission and resource type names your tenant registers
+data/reports.ts      # the organization-scoped queries
+db/                  # schema, migrations, sample reports, Postgres client
+report.ts            # the reporting bot                      -> deno task report
+token.ts             # browser sign-in for a token            -> deno task token
+demo.ts              # the API against a stand-in tenant      -> deno task demo
+app.test.ts          # this API's own tests                   -> deno task test
+routes.test.ts       # the default-deny check                 -> deno task test
+Dockerfile           # the production image
+compose.yaml         # local Postgres
 ```

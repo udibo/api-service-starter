@@ -1,20 +1,49 @@
 /**
- * This API's own tests, run with `deno task test` against a fake tenant
- * from `@udibo/oauth2/testing`. They start the API as a subprocess configured
- * the way the README configures it and call it with tokens the fake tenant
- * mints. The reporting command calls the tenant's resource-grants API, which
- * the fake does not model; test it against a real tenant.
+ * This API's own tests, run with `deno task test` against a stand-in for a
+ * Udibo Identity tenant from `@udibo/oauth2/testing`. They start the API as a
+ * subprocess configured the way the README configures it, on a throwaway
+ * database created on `DATABASE_URL`'s server, and call it with tokens the
+ * stand-in mints. They run `deno task demo` and `deno task token` the same
+ * way. The reporting command calls the tenant's resource-grants API, which the
+ * stand-in does not model; test it against a real tenant.
  *
  * @module
  */
 
-import { assertEquals, assertStringIncludes } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { afterAll, beforeAll, describe, it } from "@std/testing/bdd";
+import { Client } from "pg";
 
+import { getEnv } from "@udibo/juniper/utils/env";
 import { createFakeTenant, type FakeTenant } from "@udibo/oauth2/testing";
 
+import { migrateDatabase } from "./db/migrate.ts";
+
 const CLIENT_ID = "reports-client";
-const ORGANIZATION_ID = "org-reports";
+const ACME = "org-acme";
+const GLOBEX = "org-globex";
+const LOOKALIKE = "org-lookalike";
+
+const PASSTHROUGH_ENV = [
+  "PATH",
+  "HOME",
+  "DENO_DIR",
+  "TMPDIR",
+  "SystemRoot",
+  "USERPROFILE",
+  "LOCALAPPDATA",
+  "TEMP",
+  "TMP",
+];
+
+function hostEnvironment(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of PASSTHROUGH_ENV) {
+    const value = Deno.env.get(name);
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
 
 function closeQuietly(connection: Deno.Conn): void {
   try {
@@ -91,6 +120,7 @@ class HeldOrigin {
 function listeningPort(
   child: Deno.ChildProcess,
   timeoutMs: number,
+  onOutput?: (text: string) => void,
 ): { port: Promise<number>; echoed: Promise<void> } {
   const { promise: port, resolve, reject } = Promise.withResolvers<number>();
   AbortSignal.timeout(timeoutMs).addEventListener("abort", () =>
@@ -98,7 +128,16 @@ function listeningPort(
       new Error(`the app did not print Listening on within ${timeoutMs}ms`),
     ));
   const [echo, scan] = child.stderr.tee();
-  const echoed = echo.pipeTo(Deno.stderr.writable, { preventClose: true });
+  const echoed = echo.pipeTo(
+    new WritableStream({
+      async write(chunk) {
+        onOutput?.(new TextDecoder().decode(chunk));
+        for (let written = 0; written < chunk.length;) {
+          written += await Deno.stderr.write(chunk.subarray(written));
+        }
+      },
+    }),
+  );
   (async () => {
     let text = "";
     for await (const chunk of scan.pipeThrough(new TextDecoderStream())) {
@@ -113,6 +152,44 @@ function listeningPort(
   return { port, echoed };
 }
 
+/**
+ * A child's stdout, read as it arrives. {@linkcode Output.until} waits for a
+ * pattern; {@linkcode Output.close} drains the rest, so a child that keeps
+ * logging never blocks on a full pipe.
+ */
+class Output {
+  readonly #reader: ReadableStreamDefaultReader<string>;
+  #text = "";
+
+  constructor(stream: ReadableStream<Uint8Array<ArrayBuffer>>) {
+    this.#reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+  }
+
+  /** Everything read so far. */
+  get text(): string {
+    return this.#text;
+  }
+
+  async until(pattern: RegExp, timeoutMs = 30_000): Promise<RegExpMatchArray> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const match = this.#text.match(pattern);
+      if (match) return match;
+      if (Date.now() > deadline) {
+        throw new Error(`no ${pattern} in output:\n${this.#text}`);
+      }
+      const { value, done } = await this.#reader.read();
+      if (done) throw new Error(`exited before ${pattern}:\n${this.#text}`);
+      this.#text += value;
+    }
+  }
+
+  async close(): Promise<void> {
+    let chunk = await this.#reader.read();
+    while (!chunk.done) chunk = await this.#reader.read();
+  }
+}
+
 async function stop(child: Deno.ChildProcess): Promise<void> {
   try {
     child.kill();
@@ -124,29 +201,76 @@ async function stop(child: Deno.ChildProcess): Promise<void> {
   await child.status;
 }
 
+async function onDatabaseServer(sql: string): Promise<void> {
+  const maintenance = new URL(getEnv("DATABASE_URL")!);
+  maintenance.pathname = "/postgres";
+  const client = new Client({ connectionString: maintenance.href });
+  await client.connect();
+  try {
+    await client.query(sql);
+  } finally {
+    await client.end();
+  }
+}
+
+function databaseNamed(name: string): string {
+  const url = new URL(getEnv("DATABASE_URL")!);
+  url.pathname = `/${name}`;
+  return url.href;
+}
+
 describe("the reports API", () => {
   let tenant: FakeTenant;
   let tenantServer: Deno.HttpServer<Deno.NetAddr>;
   let app: Deno.ChildProcess;
   let appStderr: Promise<void>;
   let heldOrigin: HeldOrigin;
-  let resource: string;
+  let api: string;
+  let checksAnswer = true;
+  const databaseName = `api_service_test_${crypto.randomUUID().slice(0, 8)}`;
+  const acmeShared = `acme-${crypto.randomUUID()}`;
+  const acmeOther = `acme-${crypto.randomUUID()}`;
+  const globexReport = `globex-${crypto.randomUUID()}`;
+
+  async function seed(databaseUrl: string): Promise<void> {
+    const client = new Client({ connectionString: databaseUrl });
+    await client.connect();
+    try {
+      for (
+        const [id, organizationId, title] of [
+          [acmeShared, ACME, "Acme shared"],
+          [acmeOther, ACME, "Acme other"],
+          [globexReport, GLOBEX, "Globex report"],
+        ]
+      ) {
+        await client.query(
+          "INSERT INTO reports (id, organization_id, title, body, created_by) VALUES ($1, $2, $3, '', 'seed')",
+          [id, organizationId, title],
+        );
+      }
+    } finally {
+      await client.end();
+    }
+  }
 
   async function setUp(): Promise<void> {
     tenantServer = Deno.serve(
       { hostname: "127.0.0.1", port: 0, onListen() {} },
-      (request) => tenant.fetch(request),
+      (request) =>
+        checksAnswer || !new URL(request.url).pathname.startsWith("/api/check")
+          ? tenant.fetch(request)
+          : new Response(null, { status: 503 }),
     );
     tenant = await createFakeTenant({
       issuer: `http://127.0.0.1:${tenantServer.addr.port}`,
     });
     heldOrigin = new HeldOrigin();
-    resource = `${heldOrigin.origin}/reports`;
+    api = heldOrigin.origin;
     await tenant.addClient({
       id: CLIENT_ID,
       redirectUris: ["http://127.0.0.1/callback"],
       accessTokenFormat: "jwt",
-      audience: resource,
+      audience: api,
     });
     await tenant.addClient({
       id: "another-api",
@@ -154,30 +278,45 @@ describe("the reports API", () => {
       accessTokenFormat: "jwt",
       audience: "http://127.0.0.1/another-api",
     });
-    for (const id of ["analyst", "member", "outsider", "impostor"]) {
+    for (const id of ["analyst", "reader", "member", "outsider", "impostor"]) {
       await tenant.addUser({ id, username: id });
     }
-    tenant.addOrganization({ id: ORGANIZATION_ID, slug: "reports" });
-    tenant.addOrganization({ id: "org-other", slug: "other" });
-    tenant.addOrganization({ id: "org-lookalike", slug: ORGANIZATION_ID });
-    tenant.addMember(ORGANIZATION_ID, "analyst", {
+    await tenant.addUser({
+      id: "roamer",
+      username: "roamer",
       permissions: ["reports:read"],
     });
-    tenant.addMember(ORGANIZATION_ID, "member");
-    tenant.addMember("org-other", "outsider", {
+    tenant.addOrganization({ id: ACME, slug: "acme" });
+    tenant.addOrganization({ id: GLOBEX, slug: "globex" });
+    tenant.addOrganization({ id: LOOKALIKE, slug: ACME });
+    tenant.addMember(ACME, "analyst", {
+      permissions: ["reports:read", "reports:write"],
+    });
+    tenant.addMember(ACME, "reader", { permissions: ["reports:read"] });
+    tenant.addMember(ACME, "member");
+    tenant.addMember(GLOBEX, "outsider", { permissions: ["reports:read"] });
+    tenant.addMember(LOOKALIKE, "impostor", { permissions: ["reports:read"] });
+    tenant.addMember(ACME, "roamer");
+    tenant.addMember(GLOBEX, "roamer");
+    tenant.registerResourceType("report");
+    tenant.grant({
+      resource: { type: "report", id: acmeShared },
+      subject: { type: "user", id: "member" },
       permissions: ["reports:read"],
     });
-    tenant.addMember("org-lookalike", "impostor", {
-      permissions: ["reports:read"],
-    });
+
+    await onDatabaseServer(`CREATE DATABASE "${databaseName}"`);
+    const databaseUrl = databaseNamed(databaseName);
+    await migrateDatabase(databaseUrl);
+    await seed(databaseUrl);
 
     app = new Deno.Command(Deno.execPath(), {
       args: ["run", "-P=serve", "main.ts"],
       cwd: import.meta.dirname,
       env: {
         UDIBO_ISSUER: tenant.issuer,
-        API_RESOURCE_URL: resource,
-        API_ORGANIZATION_ID: ORGANIZATION_ID,
+        API_URL: api,
+        DATABASE_URL: databaseUrl,
         DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
       },
       stdout: "null",
@@ -193,6 +332,9 @@ describe("the reports API", () => {
     if (app) await stop(app);
     await appStderr;
     await tenantServer?.shutdown();
+    await onDatabaseServer(
+      `DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`,
+    );
   }
 
   beforeAll(async () => {
@@ -216,64 +358,557 @@ describe("the reports API", () => {
       scope: options.scope,
     });
 
-  async function reports(
-    token?: string,
-    method = "GET",
-  ): Promise<
-    { status: number; body: Record<string, unknown>; challenge: string }
-  > {
-    const response = await fetch(resource, {
-      method,
-      headers: token ? { authorization: `Bearer ${token}` } : {},
+  async function call(
+    path: string,
+    options: {
+      token?: string;
+      method?: string;
+      json?: unknown;
+      body?: string;
+      headers?: Record<string, string>;
+    } = {},
+  ): Promise<{
+    status: number;
+    body: Record<string, unknown>;
+    headers: Headers;
+  }> {
+    const headers = new Headers(options.headers);
+    if (options.token) headers.set("authorization", `Bearer ${options.token}`);
+    let body = options.body;
+    if (options.json !== undefined) {
+      headers.set("content-type", "application/json");
+      body = JSON.stringify(options.json);
+    }
+    const response = await fetch(`${api}${path}`, {
+      method: options.method ?? (body === undefined ? "GET" : "POST"),
+      headers,
+      body,
     });
     const text = await response.text();
     return {
       status: response.status,
       body: text ? JSON.parse(text) : {},
-      challenge: response.headers.get("www-authenticate") ?? "",
+      headers: response.headers,
     };
   }
 
+  const idsOf = (body: Record<string, unknown>) =>
+    (body.reports as { id: string }[]).map((report) => report.id);
+
   it("refuses a caller with no token", async () => {
-    const { status, challenge } = await reports();
+    const { status, headers } = await call("/reports");
     assertEquals(status, 401);
-    assertStringIncludes(challenge, "Bearer");
+    assertStringIncludes(headers.get("www-authenticate") ?? "", "Bearer");
+    assertEquals(headers.get("cache-control"), "no-store");
   });
 
-  it("answers the configured organization's reports to a member holding reports:read", async () => {
-    const { status, body } = await reports(await tokenFor("analyst"));
+  it("answers an organization's reports to its member holding reports:read", async () => {
+    const token = await tokenFor("reader");
+    const { status, body, headers } = await call("/reports", { token });
     assertEquals(status, 200);
-    assertEquals(body.organizationId, ORGANIZATION_ID);
-    assertEquals(
-      (body.reports as { id: string }[]).map((report) => report.id),
-      ["quarterly"],
-    );
+    assertEquals(headers.get("cache-control"), "no-store");
+    assertEquals(body.organizationId, ACME);
+    assertEquals(idsOf(body).sort(), [acmeShared, acmeOther].sort());
+    const one = await call(`/reports/${acmeOther}`, { token });
+    assertEquals(one.status, 200);
+    assertEquals((one.body.report as { id: string }).id, acmeOther);
   });
 
   it("refuses a member without reports:read", async () => {
-    assertEquals((await reports(await tokenFor("member"))).status, 403);
+    const { status } = await call("/reports", {
+      token: await tokenFor("member"),
+    });
+    assertEquals(status, 403);
   });
 
-  it("refuses reports:read held in another organization", async () => {
-    assertEquals((await reports(await tokenFor("outsider"))).status, 403);
+  it("gives another organization's member only that organization's reports", async () => {
+    const { status, body } = await call("/reports", {
+      token: await tokenFor("outsider"),
+    });
+    assertEquals(status, 200);
+    assertEquals(body.organizationId, GLOBEX);
+    assertEquals(idsOf(body), [globexReport]);
   });
 
-  it("refuses an organization whose slug spells the configured id", async () => {
-    assertEquals((await reports(await tokenFor("impostor"))).status, 403);
+  it("scopes by organization id, so a slug spelling another organization's id reads none of its reports", async () => {
+    const { status, body } = await call("/reports", {
+      token: await tokenFor("impostor"),
+    });
+    assertEquals(status, 200);
+    assertEquals(body, { organizationId: LOOKALIKE, reports: [] });
+  });
+
+  it("refuses a token that names no organization", async () => {
+    const { status, body } = await call("/reports", {
+      token: await tokenFor("roamer"),
+    });
+    assertEquals(
+      status,
+      403,
+      "roamer holds reports:read tenant-wide, so with no organization there is no customer to scope the reports to",
+    );
+    assertStringIncludes(
+      String(body.error_description),
+      "Requires an organization",
+    );
   });
 
   it("refuses a token without the openid scope", async () => {
-    const token = await tokenFor("analyst", { scope: "profile" });
-    assertEquals((await reports(token)).status, 403);
+    const token = await tokenFor("reader", { scope: "profile" });
+    assertEquals((await call("/reports", { token })).status, 403);
   });
 
   it("refuses a token issued for another audience", async () => {
-    const token = await tokenFor("analyst", { clientId: "another-api" });
-    assertEquals((await reports(token)).status, 401);
+    const token = await tokenFor("reader", { clientId: "another-api" });
+    assertEquals((await call("/reports", { token })).status, 401);
   });
 
-  it("answers only reads", async () => {
-    const { status } = await reports(await tokenFor("analyst"), "POST");
-    assertEquals(status, 405);
+  it("answers a report to a member it is shared with, and no other report", async () => {
+    const token = await tokenFor("member");
+    const shared = await call(`/reports/${acmeShared}`, { token });
+    assertEquals(shared.status, 200);
+    assertEquals(
+      (shared.body.report as { id: string }).id,
+      acmeShared,
+    );
+    const other = await call(`/reports/${acmeOther}`, { token });
+    assertEquals(other.status, 404);
+  });
+
+  it("answers another organization's report exactly as an unknown one", async () => {
+    const token = await tokenFor("outsider");
+    const foreign = await call(`/reports/${acmeShared}`, { token });
+    const unknown = await call(`/reports/${crypto.randomUUID()}`, { token });
+    assertEquals(foreign.status, 404);
+    assertEquals(
+      { status: foreign.status, body: foreign.body },
+      { status: unknown.status, body: unknown.body },
+    );
+  });
+
+  it("adds a report to the caller's organization, whatever the body names", async () => {
+    const title = `Report ${crypto.randomUUID()}`;
+    const created = await call("/reports", {
+      token: await tokenFor("analyst"),
+      json: { id: "chosen", organizationId: GLOBEX, title, body: "Numbers." },
+    });
+    assertEquals(created.status, 201);
+    assertEquals(created.body.organizationId, ACME);
+    const report = created.body.report as { id: string; createdBy: string };
+    assert(report.id !== "chosen", "the server chooses the id");
+    assertEquals(report.createdBy, "analyst");
+    assertEquals(created.headers.get("location"), `/reports/${report.id}`);
+    const acme = await call("/reports", { token: await tokenFor("reader") });
+    assert(idsOf(acme.body).includes(report.id));
+    const globex = await call("/reports", {
+      token: await tokenFor("outsider"),
+    });
+    assertEquals(idsOf(globex.body), [globexReport]);
+  });
+
+  it("seeds sample reports into the named organization alone, and only once", async () => {
+    const databaseUrl = databaseNamed(databaseName);
+    const countsByOrganization = async () => {
+      const client = new Client({ connectionString: databaseUrl });
+      await client.connect();
+      try {
+        const { rows } = await client.query<
+          { organization_id: string; reports: number }
+        >(
+          "SELECT organization_id, count(*)::int AS reports FROM reports GROUP BY organization_id ORDER BY organization_id",
+        );
+        return Object.fromEntries(
+          rows.map((row) => [row.organization_id, row.reports]),
+        );
+      } finally {
+        await client.end();
+      }
+    };
+    const seeded = `org-seeded-${crypto.randomUUID()}`;
+    const before = await countsByOrganization();
+    const printed = [];
+    for (let run = 0; run < 2; run++) {
+      const { code, stdout } = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "-P=db", "db/seed.ts", seeded],
+        cwd: import.meta.dirname,
+        env: { DATABASE_URL: databaseUrl },
+        stdout: "piped",
+        stderr: "inherit",
+      }).output();
+      assertEquals(code, 0);
+      printed.push(new TextDecoder().decode(stdout));
+    }
+    assertEquals(printed, [
+      `Added 2 sample reports to ${seeded}.\n`,
+      `${seeded} already has reports; added none.\n`,
+    ]);
+    assertEquals(await countsByOrganization(), { ...before, [seeded]: 2 });
+  });
+
+  it("refuses to add a report without reports:write", async () => {
+    const { status } = await call("/reports", {
+      token: await tokenFor("reader"),
+      json: { title: "Not allowed" },
+    });
+    assertEquals(status, 403);
+  });
+
+  it("refuses an invalid report and an oversized one", async () => {
+    const token = await tokenFor("analyst");
+    const untitled = await call("/reports", { token, json: { body: "x" } });
+    assertEquals(untitled.status, 400);
+    assertEquals(untitled.body.error, "invalid_request");
+    const unparsable = await call("/reports", { token, body: "{" });
+    assertEquals(unparsable.status, 400);
+    const oversized = await call("/reports", {
+      token,
+      json: { title: "Big", body: "x".repeat(70 * 1024) },
+    });
+    assertEquals(oversized.status, 413);
+  });
+
+  it("answers only the methods each route declares", async () => {
+    const token = await tokenFor("analyst");
+    for (
+      const [path, method, allow] of [
+        ["/reports", "PUT", "GET, POST"],
+        ["/reports", "DELETE", "GET, POST"],
+        [`/reports/${acmeShared}`, "POST", "GET"],
+        [`/reports/${acmeShared}`, "DELETE", "GET"],
+      ]
+    ) {
+      const response = await call(path, { token, method });
+      assertEquals(response.status, 405, `${method} ${path}`);
+      assertEquals(response.headers.get("allow"), allow);
+      assertEquals(response.body, { error: "method_not_allowed" });
+    }
+  });
+
+  it("answers an id Postgres cannot store exactly as an unknown report", async () => {
+    const { status, body } = await call("/reports/bad%00id", {
+      token: await tokenFor("reader"),
+    });
+    assertEquals({ status, body }, {
+      status: 404,
+      body: { error: "not_found" },
+    });
+  });
+
+  it("refuses report text Postgres cannot store as an invalid report", async () => {
+    const token = await tokenFor("analyst");
+    for (
+      const json of [{ title: "bad\u0000title" }, {
+        title: "Fine",
+        body: "bad\u0000body",
+      }]
+    ) {
+      const { status, body } = await call("/reports", { token, json });
+      assertEquals(status, 400, JSON.stringify(json));
+      assertEquals(body.error, "invalid_request");
+    }
+  });
+
+  it("refuses a shared report when the tenant cannot answer its check", async () => {
+    checksAnswer = false;
+    try {
+      const { status, body, headers } = await call(`/reports/${acmeShared}`, {
+        token: await tokenFor("member"),
+      });
+      assertEquals(
+        status,
+        502,
+        "an unanswered check must never admit the caller",
+      );
+      assertEquals(body, { error: "bad_gateway" });
+      assertEquals(headers.get("cache-control"), "no-store");
+    } finally {
+      checksAnswer = true;
+    }
+  });
+
+  it("answers a server error as uncached JSON without logging report contents", async () => {
+    const held = new HeldOrigin();
+    await tenant.addClient({
+      id: "unreachable-database-client",
+      redirectUris: ["http://127.0.0.1/callback"],
+      accessTokenFormat: "jwt",
+      audience: held.origin,
+    });
+    const broken = new Deno.Command(Deno.execPath(), {
+      args: ["run", "-P=serve", "main.ts"],
+      cwd: import.meta.dirname,
+      env: {
+        UDIBO_ISSUER: tenant.issuer,
+        API_URL: held.origin,
+        DATABASE_URL: databaseNamed(`${databaseName}_missing`),
+        DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+      },
+      stdout: "null",
+      stderr: "piped",
+    }).spawn();
+    let logged = "";
+    const confidentialTitle = `confidential-title-${crypto.randomUUID()}`;
+    const confidentialBody = `confidential-body-${crypto.randomUUID()}`;
+    const listening = listeningPort(broken, 30_000, (text) => logged += text);
+    try {
+      held.relayTo(await listening.port);
+      const token = await tenant.issueAccessToken({
+        clientId: "unreachable-database-client",
+        userId: "analyst",
+      });
+      const response = await fetch(`${held.origin}/reports`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: confidentialTitle,
+          body: confidentialBody,
+        }),
+      });
+      assertEquals(response.status, 500);
+      assertEquals(response.headers.get("cache-control"), "no-store");
+      assertEquals(await response.json(), { error: "server_error" });
+    } finally {
+      await held.close();
+      await stop(broken);
+      await listening.echoed;
+    }
+    assertStringIncludes(logged, `${databaseName}_missing`);
+    assert(
+      !logged.includes(confidentialTitle),
+      "logs must not contain the report title",
+    );
+    assert(
+      !logged.includes(confidentialBody),
+      "logs must not contain the report body",
+    );
+    assert(
+      !logged.includes("Failed query:"),
+      "logs must omit the SQL wrapper and its bound values",
+    );
+  });
+
+  it("refuses an anonymous request to an unregistered path", async () => {
+    const { status, headers } = await call("/unregistered");
+    assertEquals(status, 401);
+    assertEquals(headers.get("cache-control"), "no-store");
+  });
+
+  it("answers an unknown path with a JSON 404", async () => {
+    const { status, body, headers } = await call("/nope", {
+      token: await tokenFor("reader"),
+    });
+    assertEquals(status, 404);
+    assertEquals(body, { error: "not_found" });
+    assertEquals(headers.get("cache-control"), "no-store");
+  });
+
+  it("refuses a foreign Host and Origin, and answers its own Origin", async () => {
+    const proxy = Deno.createHttpClient({ proxy: { url: api } });
+    try {
+      const throughProxy = { method: "GET", client: proxy };
+      const foreign = await fetch(
+        "http://attacker.example/reports",
+        throughProxy,
+      );
+      assertEquals(foreign.status, 403);
+      assertEquals(await foreign.json(), { error: "invalid_host" });
+      const health = await fetch(
+        "http://attacker.example/healthz",
+        throughProxy,
+      );
+      assertEquals(
+        health.status,
+        200,
+        "a load balancer probes /healthz by address, so it answers any Host",
+      );
+      assertEquals(await health.json(), { status: "ok" });
+    } finally {
+      proxy.close();
+    }
+    for (const origin of ["https://attacker.example", "null"]) {
+      const { status, body } = await call("/reports", {
+        headers: { origin },
+      });
+      assertEquals(status, 403);
+      assertEquals(body, { error: "invalid_origin" });
+    }
+    const own = await call("/reports", {
+      token: await tokenFor("reader"),
+      headers: { origin: api },
+    });
+    assertEquals(own.status, 200);
+  });
+
+  it("signs in through deno task token and prints a token the API accepts", async () => {
+    tenant.signInAs("analyst");
+    const child = new Deno.Command(Deno.execPath(), {
+      args: ["run", "-P=token", "token.ts", "acme"],
+      cwd: import.meta.dirname,
+      env: {
+        UDIBO_ISSUER: tenant.issuer,
+        UDIBO_CLIENT_ID: CLIENT_ID,
+        API_URL: api,
+        DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+      },
+      stdout: "piped",
+      stderr: "inherit",
+    }).spawn();
+    const output = new Output(child.stdout);
+    try {
+      const [, authorizeUrl] = await output.until(/^ {2}(http\S+)$/m);
+      assertEquals(
+        new URL(authorizeUrl).searchParams.get("code_challenge_method"),
+        "S256",
+      );
+      const authorized = await fetch(authorizeUrl, { redirect: "manual" });
+      await authorized.body?.cancel();
+      const callback = authorized.headers.get("location");
+      assert(
+        callback !== null && callback.startsWith("http://127.0.0.1:"),
+        `the tenant should send the browser back to the loopback port, not to ${callback}`,
+      );
+      const landed = await fetch(callback);
+      assertEquals(landed.status, 200, await landed.text());
+      const [, token] = await output.until(/^export TOKEN=(\S+)$/m);
+      const { status, body } = await call("/reports", { token });
+      assertEquals(status, 200);
+      assertEquals(body.organizationId, ACME);
+      assertEquals((await child.status).code, 0);
+    } finally {
+      tenant.signInAs(null);
+      await stop(child);
+      await output.close();
+    }
+  });
+});
+
+describe("starting the API", () => {
+  async function start(env: Record<string, string>): Promise<{
+    code: number;
+    stderr: string;
+  }> {
+    const { code, stderr } = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-P=serve", "main.ts"],
+      cwd: import.meta.dirname,
+      clearEnv: true,
+      env: { ...hostEnvironment(), ...env },
+      stdout: "null",
+      stderr: "piped",
+    }).output();
+    return { code, stderr: new TextDecoder().decode(stderr) };
+  }
+
+  const reported = (stderr: string) =>
+    stderr.split("\n").filter((line) => line.startsWith("Cannot start:"));
+
+  it("names every missing setting in one line, with no stack trace", async () => {
+    const { code, stderr } = await start({});
+    assertEquals(code, 1);
+    assertEquals(reported(stderr), [
+      "Cannot start: missing UDIBO_ISSUER, API_URL, DATABASE_URL. See README.md. To try it without a Udibo Identity tenant, run deno task demo.",
+    ]);
+    assert(!/^\s+at /m.test(stderr), stderr);
+  });
+
+  it("refuses an issuer served over plain HTTP off loopback, and an API_URL with a path", async () => {
+    const { code, stderr } = await start({
+      UDIBO_ISSUER: "http://tenant.example.com",
+      API_URL: "http://127.0.0.1:8011/reports",
+      DATABASE_URL: "postgres://nobody@127.0.0.1:9/unused",
+    });
+    assertEquals(code, 1);
+    const [line] = reported(stderr);
+    assertStringIncludes(line, "UDIBO_ISSUER must be an HTTPS origin");
+    assertStringIncludes(line, "API_URL must be an HTTPS origin");
+  });
+});
+
+describe("deno task demo", () => {
+  const databaseName = `api_service_demo_test_${
+    crypto.randomUUID().slice(0, 8)
+  }`;
+
+  afterAll(async () => {
+    await onDatabaseServer(
+      `DROP DATABASE IF EXISTS "${databaseName}_demo" WITH (FORCE)`,
+    );
+  });
+
+  it("refuses a database name that cannot safely fit the demo suffix before connecting", async () => {
+    for (const name of ["a".repeat(59), "界".repeat(20), ""]) {
+      const { code, stderr } = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "-P=demo", "demo.ts", "--reset"],
+        cwd: import.meta.dirname,
+        clearEnv: true,
+        env: {
+          ...hostEnvironment(),
+          DATABASE_URL: `postgres://nobody@127.0.0.1:9/${
+            encodeURIComponent(name)
+          }`,
+          DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+        },
+        stdout: "null",
+        stderr: "piped",
+      }).output();
+      assertEquals(code, 1);
+      assertStringIncludes(
+        new TextDecoder().decode(stderr),
+        "DATABASE_URL must name a database of 1 to 58 UTF-8 bytes",
+      );
+    }
+  });
+
+  it("answers every curl it prints with the status printed beside it", async () => {
+    const child = new Deno.Command(Deno.execPath(), {
+      args: ["run", "-P=demo", "demo.ts", "--reset"],
+      cwd: import.meta.dirname,
+      env: {
+        DATABASE_URL: databaseNamed(databaseName),
+        DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+      },
+      stdout: "piped",
+      stderr: "inherit",
+    }).spawn();
+    const output = new Output(child.stdout);
+    try {
+      await output.until(/Press Ctrl-C to stop\./, 60_000);
+      const tokens = new Map(
+        [...output.text.matchAll(/^ {2}export (\w+)=(\S+)$/gm)].map((
+          [, name, value],
+        ) => [name, value]),
+      );
+      const curls = [
+        ...output.text.matchAll(
+          /^ {2}(\d{3}) {2}curl -i (?:-X (\w+) )?(\S+)(?: -H "Authorization: Bearer \$(\w+)")?(?: -H "Content-Type: application\/json" -d '([^']*)')? {2}# .+$/gm,
+        ),
+      ];
+      assert(curls.length >= 9, output.text);
+      const answered = [];
+      for (const [line, status, method, url, variable, json] of curls) {
+        const headers = new Headers();
+        if (variable) {
+          assert(tokens.has(variable), `${line} names an unset ${variable}`);
+          headers.set("authorization", `Bearer ${tokens.get(variable)}`);
+        }
+        if (json) headers.set("content-type", "application/json");
+        const response = await fetch(url, {
+          method: method ?? "GET",
+          headers,
+          body: json,
+        });
+        await response.body?.cancel();
+        answered.push({ line, expected: Number(status), got: response.status });
+      }
+      assertEquals(
+        answered.filter(({ expected, got }) => expected !== got),
+        [],
+      );
+    } finally {
+      await stop(child);
+      await output.close();
+    }
   });
 });
