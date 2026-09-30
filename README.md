@@ -206,8 +206,10 @@ not accept.
 
 `Dockerfile` builds an image that serves the API on port 8011 as the `deno`
 user, with a health check against `/healthz`. It reads configuration from the
-environment only, through `deno task serve:prod`; `.env` and `.env.local` stay
-out of the image, so a value you forget fails the boot.
+environment only, running `serve:prod`'s command; `.env` and `.env.local` stay
+out of the image, so a value you forget fails the boot. The build caches every
+dependency, and the container starts with `--cached-only`, so it boots without
+network access to a package registry.
 
 ```bash
 docker build -t reports-api .
