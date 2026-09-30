@@ -23,7 +23,7 @@
     "jsr:@std/testing@^1.0.19": "1.0.20",
     "jsr:@std/testing@^1.0.20": "1.0.20",
     "jsr:@udibo/http-error@~0.11.1": "0.11.1",
-    "jsr:@udibo/juniper@~0.17.1": "0.17.1",
+    "jsr:@udibo/juniper@~0.17.3": "0.17.3",
     "jsr:@udibo/oauth2@0.8": "0.8.0",
     "npm:@babel/core@^7.29.7": "7.29.7",
     "npm:@opentelemetry/api@^1.9.1": "1.9.1",
@@ -129,8 +129,8 @@
         "jsr:@std/http"
       ]
     },
-    "@udibo/juniper@0.17.1": {
-      "integrity": "712ab8a5464d06aea9f2e0c2bac2e0f987ca726c3b8f8ac38600f91ea242030f",
+    "@udibo/juniper@0.17.3": {
+      "integrity": "d00e8266be68fa8ea5a01fd647bec424de9fe65e4618bdaa3d71b6ffaa83ccaf",
       "dependencies": [
         "jsr:@deno/esbuild-plugin",
         "jsr:@std/async@^1.5.0",
@@ -1376,7 +1376,7 @@
       "jsr:@std/assert@^1.0.19",
       "jsr:@std/path@^1.1.5",
       "jsr:@std/testing@^1.0.19",
-      "jsr:@udibo/juniper@~0.17.1",
+      "jsr:@udibo/juniper@~0.17.3",
       "jsr:@udibo/oauth2@0.8",
       "npm:@types/pg@^8.23.1",
       "npm:drizzle-kit@~0.31.10",
