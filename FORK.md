@@ -54,9 +54,11 @@ your Udibo Identity tenant.
 
 ## Delete
 
-- **`demo.ts`**, once you have a tenant, with the `demo` task in `deno.json` and
-  the `deno task demo` tests in `app.test.ts`, and `demo.ts` in the `build`
-  task.
+- **`demo.ts`**, once you have a tenant, with the `demo` task and `demo`
+  permission set in `deno.json`, the `deno task demo` tests in `app.test.ts`,
+  and `demo.ts` in the `build` task. The missing-setting message in `env.ts`
+  still suggests `deno task demo`; drop that sentence, and the test in
+  `app.test.ts` that expects it.
 - **`token.ts`**, once you have a client of your own, with the `token` task and
   its test, and `token.ts` in the `build` task.
 - **`db/seed.ts`**, once you have real data, with the `db:seed` task and its
@@ -104,9 +106,12 @@ route that takes a parameter.
 
 The stand-in answers what an API asks a tenant for — sign-in, tokens, JWKS,
 UserInfo, memberships and `/api/check` — and Udibo runs one contract suite
-against both it and the real identity service, so the two answer alike. It does
-not issue machine credentials or answer your tenant's resource-grants API, so
-`report.ts` is not in it; test that against a real tenant.
+against both it and the real identity service, so the two answer alike. The
+tests here do not cover `report.ts`, but the stand-in can. Register a machine
+application with `addClient`, giving it a `secret`,
+`grants: ["client_credentials"]`, `scopes: ["identity:organizations:read"]` and
+`machinePermissions: ["resource_grants.read"]`, and add grants with `grant`. Its
+`GET /api/resource-grants` then lists them to that application's token.
 
 ## What is where
 

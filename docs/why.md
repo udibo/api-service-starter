@@ -53,15 +53,19 @@ on the next request, where a token would keep it until it expires.
 A report the caller may not read answers `404`, exactly as a report that does
 not exist or belongs to another organization, so the API never confirms that an
 id exists to someone who cannot see it. If your tenant cannot answer the check,
-the API answers `502` rather than guessing.
+the API answers `502` rather than guessing. If it answers that the caller's
+token is no longer valid, because it was revoked, the API answers `401` with a
+Bearer `invalid_token` challenge, as it does for any other bad token, so the
+client signs in again instead of retrying a tenant that is up.
 
 ## What a local token check cannot see
 
 The API validates each token itself — signature, issuer, audience, expiry and
 scope — against your tenant's published keys, with no call per request. It
-therefore cannot see a token revoked before it expires; access lasts until then.
-Keep access-token lifetimes short, and set the application's lifetime in your
-tenant to the longest you would accept a revoked person keeping access.
+therefore cannot see a token revoked before it expires; access lasts until then,
+except on a request that asks the live check above, which refuses it. Keep
+access-token lifetimes short, and set the application's lifetime in your tenant
+to the longest you would accept a revoked person keeping access.
 
 `clockSkewSeconds` is `0`, so a token is refused the moment its expiry passes by
 this host's clock. A host whose clock runs ahead of your tenant's cuts every

@@ -21,7 +21,10 @@ import { z } from "zod";
 import { checkPermissions } from "@udibo/oauth2/client";
 import { requestLogger } from "@udibo/oauth2/hono/log";
 import { HonoResourceServer } from "@udibo/oauth2/hono/resource-server";
-import { InsufficientPermissionsError } from "@udibo/oauth2/server";
+import {
+  InsufficientPermissionsError,
+  InvalidTokenError,
+} from "@udibo/oauth2/server";
 import { JwksTokenReader } from "@udibo/oauth2/server/resource";
 
 import { API_HOST, API_URL, UDIBO_ISSUER } from "@/config.ts";
@@ -74,15 +77,26 @@ async function grantedOn(
   accessToken: string,
   reportId: string,
 ): Promise<boolean> {
+  let checkStatus: number | undefined;
   try {
     const { results } = await checkPermissions({
       endpoint: `${UDIBO_ISSUER}/api/check`,
       accessToken,
       permissions: REPORTS_READ,
       resource: { type: REPORT_TYPE, id: reportId },
+      fetch: async (input, init) => {
+        const response = await fetch(input, init);
+        checkStatus = response.status;
+        return response;
+      },
     });
     return results[REPORTS_READ] === true;
   } catch (cause) {
+    if (checkStatus === 401) {
+      throw new InvalidTokenError("The tenant no longer accepts this token", {
+        cause,
+      });
+    }
     throw new TenantUnavailableError("The tenant did not answer /api/check", {
       cause,
     });
@@ -122,6 +136,9 @@ app.use(async (c, next) => {
 });
 app.notFound((c) => c.json({ error: "not_found" }, 404));
 app.onError((error, c) => {
+  if (error instanceof InvalidTokenError) {
+    return resourceServer.handleAuthError(error);
+  }
   console.error(rootCauseOf(error));
   return error instanceof TenantUnavailableError
     ? c.json({ error: "bad_gateway" }, 502)
