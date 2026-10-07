@@ -23,8 +23,8 @@
     "jsr:@std/testing@^1.0.19": "1.0.20",
     "jsr:@std/testing@^1.0.20": "1.0.20",
     "jsr:@udibo/http-error@~0.11.1": "0.11.1",
-    "jsr:@udibo/juniper@~0.17.3": "0.17.3",
-    "jsr:@udibo/oauth2@0.8": "0.8.0",
+    "jsr:@udibo/juniper@~0.17.4": "0.17.4",
+    "jsr:@udibo/oauth2@~0.12.2": "0.12.2",
     "npm:@babel/core@^7.29.7": "7.29.7",
     "npm:@opentelemetry/api@^1.9.1": "1.9.1",
     "npm:@testing-library/react@^16.3.3": "16.3.3_@testing-library+dom@10.4.2_@types+react@19.3.0_react@19.3.0_react-dom@19.3.0",
@@ -129,8 +129,8 @@
         "jsr:@std/http"
       ]
     },
-    "@udibo/juniper@0.17.3": {
-      "integrity": "d00e8266be68fa8ea5a01fd647bec424de9fe65e4618bdaa3d71b6ffaa83ccaf",
+    "@udibo/juniper@0.17.4": {
+      "integrity": "596fb4b20a3fe33937fc229780602460c04fb309381b2d012088abe6753c9743",
       "dependencies": [
         "jsr:@deno/esbuild-plugin",
         "jsr:@std/async@^1.5.0",
@@ -156,8 +156,8 @@
         "npm:react@^19.2.8"
       ]
     },
-    "@udibo/oauth2@0.8.0": {
-      "integrity": "8467ed507d7bb2318b1d719ed85350f0659df13a80171b07cbce810bf3d93d0f",
+    "@udibo/oauth2@0.12.2": {
+      "integrity": "1fe61bdb993994c489c7b57655832db10478c10ee2a3210d08223e64084249ad",
       "dependencies": [
         "jsr:@std/assert",
         "jsr:@std/async@^1.4.0",
@@ -1376,8 +1376,8 @@
       "jsr:@std/assert@^1.0.19",
       "jsr:@std/path@^1.1.5",
       "jsr:@std/testing@^1.0.19",
-      "jsr:@udibo/juniper@~0.17.3",
-      "jsr:@udibo/oauth2@0.8",
+      "jsr:@udibo/juniper@~0.17.4",
+      "jsr:@udibo/oauth2@~0.12.2",
       "npm:@types/pg@^8.23.1",
       "npm:drizzle-kit@~0.31.10",
       "npm:drizzle-orm@~0.45.2",

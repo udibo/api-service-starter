@@ -4,8 +4,9 @@
  * subprocess configured the way the README configures it, on a throwaway
  * database created on `DATABASE_URL`'s server, and call it with tokens the
  * stand-in mints. They run `deno task demo` and `deno task token` the same
- * way. The reporting command calls the tenant's resource-grants API, which the
- * stand-in does not model; test it against a real tenant.
+ * way. They do not run the reporting command; the stand-in answers its
+ * resource-grants call for a client added with `grants: ["client_credentials"]`,
+ * a `secret`, `scopes` and `machinePermissions: ["resource_grants.read"]`.
  *
  * @module
  */
@@ -201,13 +202,16 @@ async function stop(child: Deno.ChildProcess): Promise<void> {
   await child.status;
 }
 
-async function onDatabaseServer(sql: string): Promise<void> {
+async function onDatabaseServer(
+  sql: string,
+  params: unknown[] = [],
+): Promise<Record<string, unknown>[]> {
   const maintenance = new URL(getEnv("DATABASE_URL")!);
   maintenance.pathname = "/postgres";
   const client = new Client({ connectionString: maintenance.href });
   await client.connect();
   try {
-    await client.query(sql);
+    return (await client.query(sql, params)).rows;
   } finally {
     await client.end();
   }
@@ -226,7 +230,9 @@ describe("the reports API", () => {
   let appStderr: Promise<void>;
   let heldOrigin: HeldOrigin;
   let api: string;
-  let checksAnswer = true;
+  let appLog = "";
+  let onAppLog: (() => void) | undefined;
+  let checkRefusal: number | undefined;
   const databaseName = `api_service_test_${crypto.randomUUID().slice(0, 8)}`;
   const acmeShared = `acme-${crypto.randomUUID()}`;
   const acmeOther = `acme-${crypto.randomUUID()}`;
@@ -257,9 +263,10 @@ describe("the reports API", () => {
     tenantServer = Deno.serve(
       { hostname: "127.0.0.1", port: 0, onListen() {} },
       (request) =>
-        checksAnswer || !new URL(request.url).pathname.startsWith("/api/check")
+        checkRefusal === undefined ||
+          !new URL(request.url).pathname.startsWith("/api/check")
           ? tenant.fetch(request)
-          : new Response(null, { status: 503 }),
+          : new Response(null, { status: checkRefusal }),
     );
     tenant = await createFakeTenant({
       issuer: `http://127.0.0.1:${tenantServer.addr.port}`,
@@ -322,7 +329,10 @@ describe("the reports API", () => {
       stdout: "null",
       stderr: "piped",
     }).spawn();
-    const listening = listeningPort(app, 10_000);
+    const listening = listeningPort(app, 10_000, (text) => {
+      appLog += text;
+      onAppLog?.();
+    });
     appStderr = listening.echoed;
     heldOrigin.relayTo(await listening.port);
   }
@@ -609,7 +619,7 @@ describe("the reports API", () => {
   });
 
   it("refuses a shared report when the tenant cannot answer its check", async () => {
-    checksAnswer = false;
+    checkRefusal = 503;
     try {
       const { status, body, headers } = await call(`/reports/${acmeShared}`, {
         token: await tokenFor("member"),
@@ -622,8 +632,70 @@ describe("the reports API", () => {
       assertEquals(body, { error: "bad_gateway" });
       assertEquals(headers.get("cache-control"), "no-store");
     } finally {
-      checksAnswer = true;
+      checkRefusal = undefined;
     }
+  });
+
+  it("refuses a shared report with a Bearer challenge when the tenant's check refuses the token", async () => {
+    checkRefusal = 401;
+    try {
+      const { status, body, headers } = await call(`/reports/${acmeShared}`, {
+        token: await tokenFor("member"),
+      });
+      assertEquals(
+        status,
+        401,
+        "a check that refuses the caller's token means the credential is no longer valid, not that the tenant is down",
+      );
+      assertEquals(body.error, "invalid_token");
+      const challenge = headers.get("www-authenticate") ?? "";
+      assertStringIncludes(challenge, "Bearer");
+      assertStringIncludes(challenge, 'error="invalid_token"');
+      assertEquals(headers.get("cache-control"), "no-store");
+    } finally {
+      checkRefusal = undefined;
+    }
+  });
+
+  it("keeps serving after Postgres terminates an idle pooled connection", async () => {
+    const token = await tokenFor("reader");
+    assertEquals((await call("/reports", { token })).status, 200);
+    const from = appLog.length;
+    const dropped = "Postgres closed an idle database connection";
+    const outcome = Promise.race([
+      new Promise<string>((resolve) => {
+        onAppLog = () => {
+          if (appLog.slice(from).includes(dropped)) resolve("logged");
+        };
+      }),
+      app.status.then(({ code }) => `exited with code ${code}`),
+      new Promise<string>((resolve) =>
+        AbortSignal.timeout(10_000).addEventListener(
+          "abort",
+          () => resolve("neither logged nor exited within 10s"),
+        )
+      ),
+    ]);
+    try {
+      const terminated = await onDatabaseServer(
+        "SELECT pg_terminate_backend(pid, 5000) AS gone FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+        [databaseName],
+      );
+      assert(
+        terminated.length > 0 && terminated.every(({ gone }) => gone === true),
+        `the API's pool held no idle connection to terminate: ${
+          JSON.stringify(terminated)
+        }`,
+      );
+      assertEquals(await outcome, "logged");
+    } finally {
+      onAppLog = undefined;
+    }
+    assertEquals((await call("/healthz")).status, 200);
+    const { status, body } = await call("/reports", { token });
+    assertEquals(status, 200, "the next query opens a new connection");
+    assertEquals(body.organizationId, ACME);
+    assert(idsOf(body).includes(acmeOther));
   });
 
   it("answers a server error as uncached JSON without logging report contents", async () => {

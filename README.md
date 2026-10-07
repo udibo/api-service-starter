@@ -64,18 +64,27 @@ The demo keeps its reports in a database of its own beside your development one.
 `DATABASE_URL` must be 1–58 UTF-8 bytes so the `_demo` suffix fits without
 Postgres truncating it; the demo refuses longer names before connecting. The
 stand-in answers sign-in, tokens and permission checks the way a real tenant
-does; it does not issue machine credentials or answer the resource-grants API,
-so `deno task report` needs a real tenant.
+does. The demo registers no machine application with it, so `deno task report`
+needs a real tenant.
 
 ## Run it against your Udibo Identity tenant
 
 ### Set up your tenant
 
-1. Register the permissions `reports:read` and `reports:write`. Create roles
-   carrying them and assign those roles to people inside their organizations.
-2. Register the resource type `report`. The API asks about it when someone
+1. Register the permissions `reports:read` and `reports:write`, and create roles
+   carrying them.
+2. Put each person in their organization: invite them from the organization's
+   **Invitations** tab. Only an account that has verified the invited address
+   can accept, by signing in on your tenant's host and opening
+   `/organization-invite`. Membership alone carries no permission, and the
+   dashboard assigns roles only tenant-wide, so give each person their role
+   inside the organization through the Management API:
+   `POST /api/identity/<tenant-id>/users/<user-id>/roles` with
+   `{"roleId":"…","organizationId":"…"}`. The next token they get carries its
+   permissions.
+3. Register the resource type `report`. The API asks about it when someone
    without `reports:read` opens a report, and the bot reads grants on it.
-3. Register a public, first-party application with the authorization-code grant
+4. Register a public, first-party application with the authorization-code grant
    and JWT access tokens. Set its audience to this API's origin exactly as you
    set `API_URL`, such as `https://api.example.com`, with no path or trailing
    slash. Add the redirect URI `http://127.0.0.1/callback` for
@@ -175,10 +184,12 @@ by the organization in the caller's token.
    grant and an explicit `identity:organizations:read` scope allowlist. Leave
    its token format and audience at their defaults. Generate a secret and put it
    in `.env.local` as `UDIBO_BOT_CLIENT_SECRET`.
-2. A tenant owner or administrator assigns the bot `resource_grants.read`. A
-   customer role with the same name grants no machine authority; this is a
-   separate Management API call on `udibo.com`, made with the administrator's
-   own access token carrying the `identity:organizations:write` scope:
+2. A tenant owner or administrator assigns the bot `resource_grants.read`: on
+   the bot application's dashboard page, check **Read resource grants** under
+   **Machine permissions** and save. A customer role with the same name grants
+   no machine authority. The same assignment is a Management API call on
+   `udibo.com`, made with the administrator's own access token carrying the
+   `identity:organizations:write` scope:
 
    ```bash
    curl -i -X PUT "https://udibo.com/api/identity/<tenant-id>/applications/<bot-client-id>/machine-permissions" \
