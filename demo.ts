@@ -28,6 +28,8 @@ const IMPOSTOR = { id: "org-impostor", slug: ACME.id, name: "Impostor Ltd" };
 
 type Handler = (request: Request) => Response | Promise<Response>;
 
+const CONNECT_TIMEOUT_MS = 10_000;
+
 function stop(reason: string): never {
   console.error(`Cannot start the demo: ${reason}`);
   Deno.exit(1);
@@ -40,7 +42,10 @@ async function onServer(
 ): Promise<{ rowCount: number | null }> {
   const maintenance = new URL(base);
   maintenance.pathname = "/postgres";
-  const client = new Client({ connectionString: maintenance.href });
+  const client = new Client({
+    connectionString: maintenance.href,
+    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+  });
   await client.connect().catch(() =>
     stop(
       `no Postgres answered at ${base.host}. Start it with docker compose up -d.`,
