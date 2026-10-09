@@ -6,30 +6,69 @@ token and scopes every query, their permissions decide what they may do, and a
 grant on one report lets a member of that organization read it alone. A separate
 bot reports who holds grants on a report.
 
+```text
+$ deno task demo
+The reports API is running at http://127.0.0.1:8011, trusting a stand-in Udibo Identity tenant.
+
+People:
+  analyst   Acme Inc.: reads and adds its reports
+  member    Acme Inc.: holds no role, and one report is shared with them
+  outsider  Globex: reads Globex's reports and never Acme's
+  impostor  Impostor Ltd, whose slug is Acme's id: reads only its own reports
+
+Their access tokens, for bash or zsh. Each lasts an hour; restart the demo for new ones:
+  export ANALYST=eyJ…
+  …
+
+Each request answers the status beside it:
+  401  curl -i http://127.0.0.1:8011/reports  # no token
+  200  curl -i http://127.0.0.1:8011/reports -H "Authorization: Bearer $ANALYST"  # Acme's reports
+  403  curl -i http://127.0.0.1:8011/reports -H "Authorization: Bearer $MEMBER"  # member holds no reports:read in Acme
+  404  curl -i http://127.0.0.1:8011/reports/<id> -H "Authorization: Bearer $OUTSIDER"  # Acme's report is not Globex's
+  …
+```
+
 ## What you get
 
-- **Default-deny routing.** Every route registered after the protected mount in
-  `app.ts` requires a person's token with `openid` that names an organization. A
-  test fails when a route outside its short list of public ones answers without
-  a token, or answers a member who holds no permission. It calls each route that
-  takes a parameter on a row that exists.
+- **A demo that needs no account.** `deno task demo` runs the API against a
+  stand-in identity tenant on your machine, with four people in three
+  organizations. It prints a token for each person and a curl for each thing
+  worth trying, with the status it answers.
+- **Routes closed by default.** Every route registered after the protected mount
+  in `app.ts` requires a person's token with `openid` that names an
+  organization. A test fails when a route outside its short list of public ones
+  answers without a token, or answers a member who holds no permission. It calls
+  each route that takes a parameter on a row that exists.
 - **One deployment for every customer.** The organization is read from the token
-  by id, never by slug, and never from the URL or the body. Reports are Postgres
-  rows keyed by that id.
+  by id, never from the URL or the body, and every query is scoped to it.
+  Reports are Postgres rows keyed by that id.
 - **Three routes.** `GET /reports` lists the organization's reports,
   `POST /reports` adds one with a validated body, and `GET /reports/:id` answers
-  the organization's readers, or a member granted that one report, checked live
-  with your tenant.
-- **A bot with one read permission.** `deno task report` signs in with its own
-  machine credential and reads grants; it writes nothing.
-- **Local tools.** `deno task demo` runs everything against a stand-in tenant,
-  and `deno task token` signs you in to a real one and prints a token for curl.
+  the organization's readers, or a member given a role on that one report,
+  checked live with your tenant.
+- **A reporting bot with one read permission.** `deno task report` signs in with
+  its own machine credential and prints who holds a role on one report. It
+  writes nothing.
+- **Local tools.** `deno task token` signs you in to your tenant and prints a
+  token for curl.
 - **Production basics.** Host and Origin checks, `Cache-Control: no-store`, JSON
   errors, request logs that never include query values, a `/healthz` check, and
   a Dockerfile that runs as an unprivileged user.
-- **Tests that come with the fork.** `deno task test` runs this API's own suite.
-  Upstream, CI also runs the starter outside the repository it is developed in
-  and mutation-tests each refusal it claims.
+- **Tested.** `deno task test` runs this API's own suite against a stand-in
+  identity tenant and throwaway Postgres databases, with Docker and no account.
+  This repository's GitHub Actions workflow runs `deno task check`,
+  `deno task build` and `deno task test` on every push to `main` and every pull
+  request; the runs are at
+  [github.com/udibo/api-service-starter/actions](https://github.com/udibo/api-service-starter/actions).
+  Upstream, where the starter is developed, its access checks are also
+  mutation-tested: each listed check is broken on purpose, and the build fails
+  unless a named test catches the break.
+
+Limits to know before you build: a browser app on another origin cannot call
+this API directly, so it goes through that app's server (see
+[Calling it from a browser](#calling-it-from-a-browser)). A machine credential
+is refused on every protected route. A token stays valid until it expires,
+except on the one route that asks your tenant live.
 
 ## Try it without a tenant
 
@@ -69,6 +108,10 @@ needs a real tenant.
 
 ## Run it against your Udibo Identity tenant
 
+You need a Udibo Identity tenant. [udibo.com](https://www.udibo.com) shows
+whether sign-up is open and how to get an account. Until you have one,
+`deno task demo` runs this API against a stand-in on your machine.
+
 ### Set up your tenant
 
 1. Register the permissions `reports:read` and `reports:write`, and create roles
@@ -76,12 +119,13 @@ needs a real tenant.
 2. Put each person in their organization: invite them from the organization's
    **Invitations** tab. Only an account that has verified the invited address
    can accept, by signing in on your tenant's host and opening
-   `/organization-invite`. Membership alone carries no permission, and the
-   dashboard assigns roles only tenant-wide, so give each person their role
-   inside the organization through the Management API:
-   `POST /api/identity/<tenant-id>/users/<user-id>/roles` with
-   `{"roleId":"…","organizationId":"…"}`. The next token they get carries its
-   permissions.
+   `/organization-invite`. Membership alone carries no permission, so give each
+   person their role inside the organization: **Directory → Organizations**, the
+   organization, **Members**, then **App roles** beside the person, where you
+   select a role under **Assign a role** and choose **Assign**. The Management
+   API does the same with `POST /api/identity/<tenant-id>/users/<user-id>/roles`
+   and `{"roleId":"…","organizationId":"…"}`. The next token they get carries
+   its permissions.
 3. Register the resource type `report`. The API asks about it when someone
    without `reports:read` opens a report, and the bot reads grants on it.
 4. Register a public, first-party application with the authorization-code grant
@@ -106,7 +150,7 @@ tasks read it after `.env`, so it wins.
 | `UDIBO_BOT_CLIENT_ID`     | The reporting bot's client ID, for `deno task report`                                |
 | `UDIBO_BOT_CLIENT_SECRET` | The bot's secret. Keep it in `.env.local` or your host's environment only            |
 | `DENO_SERVE_ADDRESS`      | Where the API listens; `.env` uses `tcp:127.0.0.1:8011`                              |
-| `OTEL_DENO`               | `true` exports traces and logs over OpenTelemetry                                    |
+| `OTEL_DENO`               | `true` exports traces, metrics and logs over OpenTelemetry                           |
 | `OTEL_SERVICE_NAME`       | The service name those traces carry                                                  |
 
 A missing or invalid value stops the API before it listens, with one line naming
@@ -213,6 +257,23 @@ stdout, and says why on stderr: an unregistered `report` type or an invalid id,
 a bot not yet assigned `resource_grants.read`, or credentials your tenant did
 not accept.
 
+## Telemetry
+
+`.env` turns on Deno's built-in
+[OpenTelemetry](https://docs.deno.com/runtime/fundamentals/open_telemetry/)
+export (`OTEL_DENO=true`). It sends traces, metrics and logs over OTLP/HTTP to
+the `OTEL_EXPORTER_OTLP_ENDPOINT` it sets, `http://localhost:4318`. This starter
+bundles no collector, so nothing receives them until you run one. To see them
+locally, start Grafana's all-in-one collector, then open Grafana at
+<http://localhost:3000>:
+
+```bash
+docker run -p 3000:3000 -p 4317:4317 -p 4318:4318 grafana/otel-lgtm:0.8.1
+```
+
+Set `OTEL_DENO=false` in `.env.local` to turn it off. `deno task demo` always
+runs with it off.
+
 ## Deploy
 
 `Dockerfile` builds an image that serves the API on port 8011 as the `deno`
@@ -221,6 +282,11 @@ environment only, running `serve:prod`'s command; `.env` and `.env.local` stay
 out of the image, so a value you forget fails the boot. The build caches every
 dependency, and the container starts with `--cached-only`, so it boots without
 network access to a package registry.
+
+Production takes every `OTEL_*` value from its environment, not from `.env`. The
+image sets `OTEL_DENO=true`: add
+`-e OTEL_EXPORTER_OTLP_ENDPOINT=<your collector's OTLP/HTTP URL>` to receive the
+telemetry, or `-e OTEL_DENO=false` to export none.
 
 ```bash
 docker build -t reports-api .

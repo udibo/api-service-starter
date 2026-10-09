@@ -2,15 +2,26 @@
 
 ## Get a copy
 
-Choose **Use this template** on
-[udibo/api-service-starter](https://github.com/udibo/api-service-starter) to
-start a repository of your own, or clone it:
+This repository is private during beta. If you have access, clone it:
 
 ```bash
-git clone https://github.com/udibo/api-service-starter.git my-app
+git clone https://github.com/udibo/api-service-starter.git my-api
 ```
 
-Then, inside `my-app`, install and check it:
+Its `deno.json` already carries the two settings Deno accepts only at a
+repository root. Keep them:
+
+```json
+"minimumDependencyAge": { "age": "P3D", "exclude": ["jsr:@udibo/*"] },
+"nodeModulesDir": "auto"
+```
+
+The first refuses a third-party release in its first three days, which is when a
+compromised one is most often caught; the second keeps npm packages, including
+the Postgres driver and Drizzle, in a local `node_modules` that `.gitignore`
+already leaves out.
+
+Then, inside `my-api`, install it and check it:
 
 ```bash
 deno install
@@ -20,12 +31,8 @@ deno install
 deno task check
 ```
 
-`deno.json` already carries the two settings a repository root needs.
-`minimumDependencyAge` refuses a third-party release in its first three days,
-which is when a compromised one is most often caught, while taking `@udibo/*`
-releases the day they ship; the second keeps npm packages in a local
-`node_modules`. This repository's CI runs the same install, check, build and
-`deno task test` on every change.
+The repository's GitHub Actions workflow runs these two steps, the build and the
+tests on every push to `main`, so they are what a copy can do.
 
 Then run `deno task demo`, and follow the [README](README.md) to point it at
 your Udibo Identity tenant.
@@ -112,6 +119,30 @@ application with `addClient`, giving it a `secret`,
 `grants: ["client_credentials"]`, `scopes: ["identity:organizations:read"]` and
 `machinePermissions: ["resource_grants.read"]`, and add grants with `grant`. Its
 `GET /api/resource-grants` then lists them to that application's token.
+
+## Leaving
+
+What your callers rely on lives in two places:
+
+- **In your tenant:** the people, the organizations and their members, the
+  permissions `reports:read` and `reports:write`, the roles carrying them, the
+  resource type `report`, and who holds which role in which organization or on
+  which report. The dashboard's **Export** page, **Download directory export**,
+  returns all of it in one NDJSON file: `user`, `organization`,
+  `organization_membership`, `organization_role`, `permission`, `resource_type`,
+  `resource` and `role_assignment` records, and your `application` records. It
+  holds no password hashes; the
+  [export guide](https://www.udibo.com/docs/identity/export) says what it does
+  and does not carry, and what to plan for sign-in after a move.
+- **In this API's own database:** every report, keyed by the tenant's
+  organization id, with the subject of the person who added it. It is your
+  Postgres; `pg_dump` takes it.
+
+A move keeps your reports and needs the new identity provider to issue tokens
+that carry an organization id and the permissions, or a mapping from your
+tenant's organization ids to its own. `GET /reports/:id` also needs an answer to
+whether one person may read one report, in place of the `/api/check` call it
+makes to your tenant today.
 
 ## What is where
 

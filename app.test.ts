@@ -11,7 +11,13 @@
  * @module
  */
 
-import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertFalse,
+  assertMatch,
+  assertStringIncludes,
+} from "@std/assert";
 import { afterAll, beforeAll, describe, it } from "@std/testing/bdd";
 import { Client } from "pg";
 
@@ -325,6 +331,7 @@ describe("the reports API", () => {
         API_URL: api,
         DATABASE_URL: databaseUrl,
         DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+        OTEL_DENO: "false",
       },
       stdout: "null",
       stderr: "piped",
@@ -541,7 +548,7 @@ describe("the reports API", () => {
       const { code, stdout } = await new Deno.Command(Deno.execPath(), {
         args: ["run", "-P=db", "db/seed.ts", seeded],
         cwd: import.meta.dirname,
-        env: { DATABASE_URL: databaseUrl },
+        env: { DATABASE_URL: databaseUrl, OTEL_DENO: "false" },
         stdout: "piped",
         stderr: "inherit",
       }).output();
@@ -714,6 +721,7 @@ describe("the reports API", () => {
         API_URL: held.origin,
         DATABASE_URL: databaseNamed(`${databaseName}_missing`),
         DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+        OTEL_DENO: "false",
       },
       stdout: "null",
       stderr: "piped",
@@ -824,6 +832,7 @@ describe("the reports API", () => {
         UDIBO_CLIENT_ID: CLIENT_ID,
         API_URL: api,
         DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+        OTEL_DENO: "false",
       },
       stdout: "piped",
       stderr: "inherit",
@@ -909,28 +918,75 @@ describe("deno task demo", () => {
     );
   });
 
+  const REFUSAL_DEADLINE_MS = 30_000;
+
+  async function runDemoToExit(
+    databaseUrl: string,
+  ): Promise<{ code: number; stderr: string }> {
+    const signal = AbortSignal.timeout(REFUSAL_DEADLINE_MS);
+    const { code, stderr } = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-P=demo", "demo.ts", "--reset"],
+      cwd: import.meta.dirname,
+      clearEnv: true,
+      env: {
+        ...hostEnvironment(),
+        DATABASE_URL: databaseUrl,
+        DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+        OTEL_DENO: "false",
+      },
+      stdin: "null",
+      stdout: "null",
+      stderr: "piped",
+      signal,
+    }).output();
+    assertFalse(
+      signal.aborted,
+      `demo.ts --reset did not exit within ${REFUSAL_DEADLINE_MS} ms`,
+    );
+    return { code, stderr: new TextDecoder().decode(stderr) };
+  }
+
   it("refuses a database name that cannot safely fit the demo suffix before connecting", async () => {
     for (const name of ["a".repeat(59), "界".repeat(20), ""]) {
-      const { code, stderr } = await new Deno.Command(Deno.execPath(), {
-        args: ["run", "-P=demo", "demo.ts", "--reset"],
-        cwd: import.meta.dirname,
-        clearEnv: true,
-        env: {
-          ...hostEnvironment(),
-          DATABASE_URL: `postgres://nobody@127.0.0.1:9/${
-            encodeURIComponent(name)
-          }`,
-          DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
-        },
-        stdout: "null",
-        stderr: "piped",
-      }).output();
+      const { code, stderr } = await runDemoToExit(
+        `postgres://nobody@127.0.0.1:9/${encodeURIComponent(name)}`,
+      );
       assertEquals(code, 1);
       assertStringIncludes(
-        new TextDecoder().decode(stderr),
+        stderr,
         "DATABASE_URL must name a database of 1 to 58 UTF-8 bytes",
       );
     }
+  });
+
+  it("exits nonzero without hanging when Postgres accepts the connection and never answers", async () => {
+    const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+    const held: Deno.Conn[] = [];
+    const accepting = (async () => {
+      try {
+        for await (const connection of listener) held.push(connection);
+      } catch (error) {
+        if (!(error instanceof Deno.errors.BadResource)) throw error;
+      }
+    })();
+    try {
+      const { code, stderr } = await runDemoToExit(
+        `postgres://nobody@127.0.0.1:${listener.addr.port}/demo`,
+      );
+      assertEquals(code, 1);
+      assertStringIncludes(stderr, "no Postgres answered at");
+    } finally {
+      listener.close();
+      await accepting;
+      for (const connection of held) connection.close();
+    }
+  });
+
+  it("runs its task without telemetry export, whose flush at exit can hold the process open", async () => {
+    const { tasks } = JSON.parse(
+      await Deno.readTextFile(new URL("./deno.json", import.meta.url)),
+    );
+    assertMatch(tasks.demo.command, /^OTEL_DENO=false /);
   });
 
   it("answers every curl it prints with the status printed beside it", async () => {
@@ -940,6 +996,7 @@ describe("deno task demo", () => {
       env: {
         DATABASE_URL: databaseNamed(databaseName),
         DENO_SERVE_ADDRESS: "tcp:127.0.0.1:0",
+        OTEL_DENO: "false",
       },
       stdout: "piped",
       stderr: "inherit",
