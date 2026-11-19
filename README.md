@@ -140,6 +140,14 @@ Management API. Revoking it ends their access on their next request. The grant
 never reaches outside the report's organization, because every lookup is scoped
 by the organization in the caller's token.
 
+If your tenant answers that live check with `429`, the API answers `429` too
+with the tenant's `Retry-After` and grants nothing: the answer is "not yet", not
+a failure of the API. It never retries for you. A rate limit clears after the
+seconds `Retry-After` names, and a monthly or daily usage limit on hosted checks
+sets `Retry-After` to the reset itself, so a client should wait that long and
+not retry in a loop. Any other answer but `200` is still a `502`, and a `401`
+still means the token is no longer valid.
+
 ## The reporting bot
 
 1. Register a separate confidential application with the client-credentials

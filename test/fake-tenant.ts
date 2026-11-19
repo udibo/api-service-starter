@@ -21,21 +21,21 @@ import type { FakeTenant } from "@udibo/oauth2/testing";
 export interface ServedTenant {
   tenant: FakeTenant;
   issuer: string;
-  /** Makes `/api/check` answer `status` with no body, or the tenant's own answer again for `undefined`. */
-  refuseCheck(status: number | undefined): void;
+  /** Makes `/api/check` answer `status` with no body and `headers`, or the tenant's own answer again for `undefined`. */
+  refuseCheck(status: number | undefined, headers?: HeadersInit): void;
   close(): Promise<void>;
 }
 
 /** Serves a fresh stand-in tenant on `127.0.0.1`. Close it in `afterAll`. */
 export async function serveFakeTenant(): Promise<ServedTenant> {
-  let checkRefusal: number | undefined;
+  let checkRefusal: { status: number; headers?: HeadersInit } | undefined;
   let tenant: FakeTenant | undefined;
   const server = serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: (request) =>
       checkRefusal !== undefined && new URL(request.url).pathname.startsWith("/api/check")
-        ? new Response(null, { status: checkRefusal })
+        ? new Response(null, checkRefusal)
         : (tenant?.fetch(request) ?? new Response(null, { status: 503 })),
   }) as Server;
   await once(server, "listening");
@@ -44,8 +44,8 @@ export async function serveFakeTenant(): Promise<ServedTenant> {
   return {
     tenant,
     issuer,
-    refuseCheck(status) {
-      checkRefusal = status;
+    refuseCheck(status, headers) {
+      checkRefusal = status === undefined ? undefined : { status, ...(headers ? { headers } : {}) };
     },
     async close() {
       server.closeAllConnections();

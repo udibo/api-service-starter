@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 
-import { afterAll, describe, expect, inject, it } from "vitest";
+import { Pool } from "pg";
+import { afterAll, describe, expect, inject, it, vi } from "vitest";
 
 import { reportStore } from "../data/reports.ts";
 import { connect } from "./client.ts";
-import { runSeed, SAMPLE_REPORTS } from "./seed.ts";
+import { runSeed } from "./seed.ts";
 
 const url = inject("templateDatabaseUrl");
 const db = connect(url);
@@ -28,6 +29,7 @@ describe("pnpm db:seed", () => {
     const seeded = `org-seeded-${randomUUID()}`;
     const bystander = `org-bystander-${randomUUID()}`;
     await reportStore(db).add(bystander, "someone", { title: "Kept", body: "" });
+    using end = vi.spyOn(Pool.prototype, "end");
     const printed: string[] = [];
     for (let run = 0; run < 2; run++) {
       const { out, err, output } = captured();
@@ -35,14 +37,16 @@ describe("pnpm db:seed", () => {
       expect(err).toEqual([]);
       printed.push(out.join(""));
     }
+    expect(end).toHaveBeenCalledTimes(2);
     expect(printed).toEqual([
       `Added 2 sample reports to ${seeded}.\n`,
       `${seeded} already has reports; added none.\n`,
     ]);
     const reports = await reportStore(db).list(seeded);
-    expect(reports.map(({ title, body, createdBy }) => ({ title, body, createdBy }))).toEqual(
-      SAMPLE_REPORTS.map((sample) => ({ ...sample, createdBy: "seed" })),
-    );
+    expect(reports.map(({ title, body, createdBy }) => ({ title, body, createdBy }))).toEqual([
+      { title: "Quarterly revenue", body: expect.stringMatching(/\S/), createdBy: "seed" },
+      { title: "Customer interviews", body: expect.stringMatching(/\S/), createdBy: "seed" },
+    ]);
     expect((await reportStore(db).list(bystander)).map(({ title }) => title)).toEqual(["Kept"]);
   });
 
