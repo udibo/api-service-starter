@@ -56,6 +56,17 @@ class TenantUnavailableError extends Error {
   override name = "TenantUnavailableError";
 }
 
+class CheckRefusedError extends Error {
+  override name = "CheckRefusedError";
+  retryAfter: string | undefined;
+  constructor(message: string, retryAfter: string | undefined) {
+    super(message);
+    this.retryAfter = retryAfter;
+  }
+}
+
+const RETRY_AFTER_SECONDS = /^[0-9]{1,9}$/;
+
 /**
  * The innermost cause of `error`, as its stack. A failed query wraps the
  * Postgres error in one that quotes the SQL and its bound values, which hold
@@ -122,6 +133,7 @@ export function createServerApp(config: Config, db: Database, log: ServerLog = D
 
   async function grantedOn(accessToken: string, reportId: string): Promise<boolean> {
     let checkStatus: number | undefined;
+    let checkRetryAfter: string | undefined;
     try {
       const { results } = await checkPermissions({
         endpoint: `${config.issuer}/api/check`,
@@ -131,6 +143,7 @@ export function createServerApp(config: Config, db: Database, log: ServerLog = D
         fetch: async (input, init) => {
           const response = await fetch(input, init);
           checkStatus = response.status;
+          checkRetryAfter = response.headers.get("retry-after") ?? undefined;
           return response;
         },
       });
@@ -138,6 +151,14 @@ export function createServerApp(config: Config, db: Database, log: ServerLog = D
     } catch (cause) {
       if (checkStatus === 401) {
         throw new InvalidTokenError("The tenant no longer accepts this token", { cause });
+      }
+      if (checkStatus === 429) {
+        throw new CheckRefusedError(
+          "The tenant refused /api/check for now",
+          checkRetryAfter !== undefined && RETRY_AFTER_SECONDS.test(checkRetryAfter)
+            ? checkRetryAfter
+            : undefined,
+        );
       }
       throw new TenantUnavailableError("The tenant did not answer /api/check", { cause });
     }
@@ -165,6 +186,16 @@ export function createServerApp(config: Config, db: Database, log: ServerLog = D
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   app.onError((error, c) => {
     if (error instanceof InvalidTokenError) return resourceServer.handleAuthError(error);
+    if (error instanceof CheckRefusedError) {
+      if (error.retryAfter !== undefined) c.header("Retry-After", error.retryAfter);
+      return c.json(
+        {
+          error: "permission_check_refused",
+          detail: "The permission check is temporarily refused; try again after Retry-After.",
+        },
+        429,
+      );
+    }
     log.error(error);
     return error instanceof TenantUnavailableError
       ? c.json({ error: "bad_gateway" }, 502)

@@ -160,6 +160,38 @@ describe("pnpm grant-report", () => {
     }
   });
 
+  it.each([null, new ReadableStream()])(
+    "explains a 400 even when it carries no body",
+    async (body) => {
+      const realFetch = globalThis.fetch;
+      using _fetcher = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation((input, init) =>
+          String(input instanceof Request ? input.url : input).includes("/api/resource-grants")
+            ? Promise.resolve(new Response(body, { status: 400 }))
+            : realFetch(input, init),
+        );
+      const { code, stdout, stderr } = await report(["report-1"]);
+      expect(code).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toBe(
+        `Grant report failed. Your tenant refused the question: register the resource type "${REPORT_TYPE}" in it, and check the report id.\n`,
+      );
+    },
+  );
+
+  it("propagates malformed grant JSON", async () => {
+    const realFetch = globalThis.fetch;
+    using _fetcher = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) =>
+        String(input instanceof Request ? input.url : input).includes("/api/resource-grants")
+          ? Promise.resolve(new Response("{"))
+          : realFetch(input, init),
+      );
+    await expect(report(["report-1"])).rejects.toThrow(SyntaxError);
+  });
+
   it("names the status when the tenant answers something it has no diagnosis for", async () => {
     const realFetch = globalThis.fetch;
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>

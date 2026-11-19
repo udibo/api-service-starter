@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
 
-import { Client } from "pg";
-import { describe, expect, inject, it } from "vitest";
+import { getTableConfig } from "drizzle-orm/pg-core";
+import { Client, Pool } from "pg";
+import { describe, expect, inject, it, vi } from "vitest";
 
 import { runMigrate } from "./migrate.ts";
+import { reports } from "./schema.ts";
 
 describe("pnpm db:migrate", () => {
   it("creates the reports table in the schema DATABASE_URL names, and is safe to run again", async () => {
@@ -32,6 +34,25 @@ describe("pnpm db:migrate", () => {
       await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       await admin.end();
     }
+  });
+
+  it("retains the organization/date index and time zone when generating a migration", () => {
+    expect(reports.createdAt.getSQLType()).toBe("timestamp with time zone");
+    expect(
+      getTableConfig(reports).indexes.map(({ config }) =>
+        config.columns.map((column) => ("name" in column ? column.name : undefined)),
+      ),
+    ).toContainEqual(["organization_id", "created_at"]);
+  });
+
+  it("names a missing search path and releases the command's pool on failure", async () => {
+    const url = new URL(inject("templateDatabaseUrl"));
+    url.searchParams.set("options", `-c search_path=absent_${randomBytes(5).toString("hex")}`);
+    using end = vi.spyOn(Pool.prototype, "end");
+    await expect(runMigrate({ DATABASE_URL: url.toString() })).rejects.toThrow(
+      "The database connection has no current schema.",
+    );
+    expect(end).toHaveBeenCalledOnce();
   });
 
   it("names a missing DATABASE_URL and exits nonzero", async () => {

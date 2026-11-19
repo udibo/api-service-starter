@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { IncomingMessage } from "node:http";
+import { Socket } from "node:net";
 
 import type { Hono } from "hono";
 import { inspectRoutes } from "hono/dev";
@@ -174,7 +176,7 @@ beforeAll(async () => {
   tenant.addOrganization({ id: GLOBEX, slug: "globex" });
   tenant.addOrganization({ id: LOOKALIKE, slug: ACME });
   tenant.addOrganization({ id: WRITERS, slug: "writers" });
-  tenant.addMember(WRITERS, "writer", { permissions: [REPORTS_READ, REPORTS_WRITE] });
+  tenant.addMember(WRITERS, "writer", { permissions: [REPORTS_READ, "reports:write"] });
   tenant.addMember(ACME, "analyst", { permissions: [REPORTS_READ, REPORTS_WRITE] });
   tenant.addMember(ACME, "reader", { permissions: [REPORTS_READ] });
   tenant.addMember(ACME, "member");
@@ -355,14 +357,20 @@ describe("the reports API", () => {
     const acmeBefore = idsOf((await call("/reports", { token: await tokenFor("reader") })).body);
     const created = await call("/reports", {
       token: await tokenFor("writer"),
-      json: { id: "chosen", organizationId: GLOBEX, title, body: "Numbers." },
+      json: { id: "chosen", organizationId: GLOBEX, title: `  ${title}  ` },
     });
     expect(created.status).toBe(201);
     expect(created.body.organizationId).toBe(WRITERS);
-    const report = created.body.report as { id: string; createdBy: string; title: string };
+    const report = created.body.report as {
+      id: string;
+      createdBy: string;
+      title: string;
+      body: string;
+    };
     expect(report.id, "the server chooses the id").not.toBe("chosen");
     expect(report.createdBy).toBe("writer");
     expect(report.title).toBe(title);
+    expect(report.body).toBe("");
     expect(created.headers.get("location")).toBe(`/reports/${report.id}`);
     expect(idsOf((await call("/reports", { token: await tokenFor("writer") })).body)).toEqual([
       report.id,
@@ -457,7 +465,9 @@ describe("the reports API", () => {
     for (const json of [{ title: "bad\u0000title" }, { title: "Fine", body: "bad\u0000body" }]) {
       const { status, body } = await call("/reports", { token, json });
       expect(status, JSON.stringify(json)).toBe(400);
-      expect(body.error).toBe("invalid_request");
+      expect(body.issues).toEqual([
+        { path: json.body ? "body" : "title", message: "Must not contain a NUL character" },
+      ]);
     }
   });
 
@@ -476,7 +486,45 @@ describe("the reports API", () => {
         ).toBe(502);
         expect(body).toEqual({ error: "bad_gateway" });
         expect(headers.get("cache-control")).toBe("no-store");
-        expect(logged.errors).toHaveLength(1);
+        expect(logged.errors).toEqual([
+          expect.objectContaining({
+            name: "TenantUnavailableError",
+            message: "The tenant did not answer /api/check",
+            cause: expect.any(Error),
+          }),
+        ]);
+      } finally {
+        served.refuseCheck(undefined);
+      }
+    },
+  );
+
+  it.each([
+    ["60", "60"],
+    ["2592000", "2592000"],
+    [undefined, null],
+    ["Wed, 21 Oct 2026 07:28:00 GMT", null],
+    ["-5", null],
+    ["1e3", null],
+  ])(
+    "refuses a shared report with 429 and passes the tenant's Retry-After %s on without admitting the caller",
+    async (retryAfter, passedOn) => {
+      served.refuseCheck(429, retryAfter === undefined ? {} : { "retry-after": retryAfter });
+      try {
+        logged.errors.length = 0;
+        const { status, body, headers } = await call(`/reports/${acmeShared}`, {
+          token: await tokenFor("member"),
+        });
+        expect(status, "a rate-limited check is not yet, never a gateway error or an allow").toBe(
+          429,
+        );
+        expect(body).toEqual({
+          error: "permission_check_refused",
+          detail: "The permission check is temporarily refused; try again after Retry-After.",
+        });
+        expect(headers.get("retry-after")).toBe(passedOn);
+        expect(headers.get("cache-control")).toBe("no-store");
+        expect(logged.errors).toHaveLength(0);
       } finally {
         served.refuseCheck(undefined);
       }
@@ -493,7 +541,10 @@ describe("the reports API", () => {
         status,
         "a check that refuses the caller's token means the credential is no longer valid, not that the tenant is down",
       ).toBe(401);
-      expect(body.error).toBe("invalid_token");
+      expect(body).toMatchObject({
+        error: "invalid_token",
+        error_description: "The tenant no longer accepts this token",
+      });
       expect(headers.get("www-authenticate")).toContain("Bearer");
       expect(headers.get("www-authenticate")).toContain('error="invalid_token"');
       expect(headers.get("cache-control")).toBe("no-store");
@@ -519,6 +570,7 @@ describe("the reports API", () => {
     for (const host of ["attacker.example", "api.localhost.attacker.example"]) {
       const foreign = await call("/reports", { headers: { host } });
       expect(foreign.status, host).toBe(403);
+      expect(foreign.headers.get("cache-control")).toBe("no-store");
       expect(foreign.body).toEqual({ error: "invalid_host" });
     }
     const health = await call("/healthz", { headers: { host: "attacker.example" } });
@@ -539,6 +591,15 @@ describe("the reports API", () => {
     expect(own.status).toBe(200);
   });
 
+  it("drains an unread body on an early response under the Node adapter", async () => {
+    const incoming = new IncomingMessage(new Socket());
+    const request = new Request(`${API_URL}/`, { method: "POST", body: "hello" });
+    const response = await app.request(request, undefined, { incoming });
+    expect(response.status).toBe(403);
+    expect(request.bodyUsed).toBe(true);
+    expect(request.body?.locked).toBe(false);
+  });
+
   it("names itself at / without a token", async () => {
     expect((await call("/")).body).toEqual({ service: "reports" });
   });
@@ -557,11 +618,11 @@ describe("a server error", () => {
     const base = new URL(inject("templateDatabaseUrl"));
     base.pathname = `/api_service_missing_${randomUUID().slice(0, 8)}`;
     const missing = connect(base.toString());
-    const errors: unknown[] = [];
+    using out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    using err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const broken = createServerApp(
       readConfig({ UDIBO_ISSUER: served.issuer, API_URL, DATABASE_URL: "postgres://unused" }),
       missing,
-      { request: () => undefined, error: (error) => errors.push(error) },
     );
     const title = `confidential-title-${randomUUID()}`;
     const body = `confidential-body-${randomUUID()}`;
@@ -577,8 +638,10 @@ describe("a server error", () => {
     } finally {
       await missing.$client.end();
     }
-    expect(errors).toHaveLength(1);
-    const printed = rootCauseOf(errors[0]);
+    expect(out.mock.calls.some(([text]) => /\/reports.*\n$/.test(String(text)))).toBe(true);
+    expect(err).toHaveBeenCalledTimes(1);
+    const printed = String(err.mock.calls[0]?.[0]);
+    expect(printed.endsWith("\n")).toBe(true);
     expect(printed).toContain(base.pathname.slice(1));
     expect(printed).not.toContain(title);
     expect(printed).not.toContain(body);

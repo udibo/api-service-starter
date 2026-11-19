@@ -1,6 +1,9 @@
+import { Server } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
+
+import { DirectClient } from "@udibo/oauth2/client";
 
 import { serveFakeTenant } from "../../test/fake-tenant.ts";
 import type { ServedTenant } from "../../test/fake-tenant.ts";
@@ -61,9 +64,18 @@ describe("pnpm access-token", () => {
   it("signs in through the browser and prints a token the API accepts, for the organization named", async () => {
     served.tenant.signInAs("analyst");
     const { printed, errors, output } = capture();
+    using listen = vi.spyOn(Server.prototype, "listen");
+    using close = vi.spyOn(Server.prototype, "close");
+    using closeConnections = vi.spyOn(Server.prototype, "closeAllConnections");
+    using clear = vi.spyOn(globalThis, "clearTimeout");
+    using timeout = vi.spyOn(globalThis, "setTimeout");
     const exit = runAccessToken(["acme"], env(), output);
     try {
       const [, authorizeUrl = ""] = await until(printed, /^ {2}(http\S+)$/m);
+      expect(printed()).toBe(
+        `Open this address in your browser and sign in to acme:\n\n  ${authorizeUrl}\n\n`,
+      );
+      expect(listen).toHaveBeenCalledWith(0, "127.0.0.1");
       const authorize = new URL(authorizeUrl);
       expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
       expect(authorize.searchParams.get("organization")).toBe("acme");
@@ -71,7 +83,7 @@ describe("pnpm access-token", () => {
       const stray = await fetch(
         `${authorize.searchParams.get("redirect_uri")}?state=forged&code=x`,
       );
-      await stray.body?.cancel();
+      expect(await stray.text()).toBe("Not found");
       expect(stray.status, "a callback that does not carry the request's state is not ours").toBe(
         404,
       );
@@ -94,7 +106,14 @@ describe("pnpm access-token", () => {
     }
     expect(errors()).toBe("");
     const [, token = ""] = await until(printed, /^export TOKEN=(\S+)$/m);
-    expect(printed()).toContain(`curl -i ${API_URL}/reports -H "Authorization: Bearer $TOKEN"`);
+    expect(printed().split("Signed in. ")[1]).toBe(
+      `Your access token; treat it like a password:\n\nexport TOKEN=${token}\n\nCall the API with it:\n  curl -i ${API_URL}/reports -H "Authorization: Bearer $TOKEN"\n`,
+    );
+    const deadline = timeout.mock.calls.findIndex(([, delayMs]) => delayMs === 300_000);
+    expect(deadline).toBeGreaterThanOrEqual(0);
+    expect(clear).toHaveBeenCalledWith(timeout.mock.results[deadline]?.value);
+    expect(close.mock.contexts).toContain(listen.mock.contexts[0]);
+    expect(closeConnections.mock.contexts).toContain(listen.mock.contexts[0]);
     const app = createServerApp(
       readConfig({ UDIBO_ISSUER: served.issuer, API_URL, DATABASE_URL: "postgres://unused" }),
       db,
@@ -111,6 +130,15 @@ describe("pnpm access-token", () => {
     const { printed, errors, output } = capture();
     expect(await runAccessToken([], env(), output, 50)).toBe(1);
     expect(printed()).toContain("Open this address in your browser and sign in:");
+    expect(errors()).toBe("Sign-in failed: no sign-in came back within 5 minutes\n");
+  });
+
+  it("handles an expired sign-in while the tenant is still preparing its login", async () => {
+    using _slowLogin = vi
+      .spyOn(DirectClient.prototype, "login")
+      .mockImplementation(() => delay(30, { url: `${served.issuer}/authorize`, state: "expired" }));
+    const { errors, output } = capture();
+    expect(await runAccessToken([], env(), output, 1)).toBe(1);
     expect(errors()).toBe("Sign-in failed: no sign-in came back within 5 minutes\n");
   });
 

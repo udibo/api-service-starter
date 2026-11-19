@@ -31,6 +31,7 @@ describe("readConfig", () => {
   });
 
   it("names every missing value in one line", () => {
+    expect(() => readConfig({})).toThrow(expect.objectContaining({ name: "ConfigError" }));
     expect(() => readConfig({})).toThrow(
       new ConfigError("Cannot start: missing UDIBO_ISSUER, API_URL, DATABASE_URL. See README.md."),
     );
@@ -38,6 +39,9 @@ describe("readConfig", () => {
   });
 
   it("refuses an issuer served over plain HTTP off loopback, and an API_URL with a path", () => {
+    expect(() =>
+      readConfig({ ...COMPLETE, UDIBO_ISSUER: undefined, API_URL: "not an origin" }),
+    ).toThrow("missing UDIBO_ISSUER; API_URL must be");
     let message = "";
     try {
       readConfig({
@@ -69,7 +73,7 @@ describe("readConfig", () => {
     "https://api.example.com?x=1",
     "https://api.example.com#x",
     "https://user:pass@api.example.com",
-    "ftp://api.example.com",
+    "ftp://localhost",
     "not a url",
   ])("refuses %s as API_URL, which a tenant compares character for character", (apiUrl) => {
     expect(() => readConfig({ ...COMPLETE, API_URL: apiUrl })).toThrow("API_URL must be");
@@ -122,6 +126,13 @@ describe("the commands' readers", () => {
       clientId: "public",
       apiUrl: COMPLETE.API_URL,
     });
+    expect(() =>
+      readAccessTokenConfig({
+        ...COMPLETE,
+        API_URL: `${COMPLETE.API_URL}/`,
+        UDIBO_CLIENT_ID: "public",
+      }),
+    ).toThrow("with no path or trailing slash");
     expect(() => readAccessTokenConfig({})).toThrow(
       "Cannot start: missing UDIBO_ISSUER, UDIBO_CLIENT_ID, API_URL. See README.md.",
     );

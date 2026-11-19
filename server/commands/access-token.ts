@@ -47,8 +47,7 @@ export async function runAccessToken(
     return 1;
   }
   const [organization] = args;
-  const returned = Promise.withResolvers<URL>();
-  returned.promise.catch(() => undefined);
+  const returned = Promise.withResolvers<URL | undefined>();
   let expectedState: string | undefined;
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -64,10 +63,7 @@ export async function runAccessToken(
   await once(server, "listening");
   const address = server.address();
   const port = typeof address === "object" && address !== null ? address.port : 0;
-  const timeout = setTimeout(
-    () => returned.reject(new Error("no sign-in came back within 5 minutes")),
-    signInWindowMs,
-  );
+  const timeout = setTimeout(() => returned.resolve(undefined), signInWindowMs);
   try {
     const client = new DirectClient({
       issuer: config.issuer,
@@ -82,7 +78,9 @@ export async function runAccessToken(
     output.out(
       `Open this address in your browser and sign in${organization ? ` to ${organization}` : ""}:\n\n  ${login.url}\n\n`,
     );
-    const { tokens } = await client.handleAuthorizationCallback(await returned.promise);
+    const callback = await returned.promise;
+    if (callback === undefined) throw new Error("no sign-in came back within 5 minutes");
+    const { tokens } = await client.handleAuthorizationCallback(callback);
     output.out(
       [
         "Signed in. Your access token; treat it like a password:",
