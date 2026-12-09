@@ -80,7 +80,7 @@ export async function runAccessToken(
     );
     const callback = await returned.promise;
     if (callback === undefined) throw new Error("no sign-in came back within 5 minutes");
-    const { tokens } = await client.handleAuthorizationCallback(callback);
+    const { tokens } = await client.handleAuthorizationCallback(callback.searchParams);
     output.out(
       [
         "Signed in. Your access token; treat it like a password:",
