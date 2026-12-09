@@ -106,14 +106,14 @@ function allow(methods: string): (c: Context) => Response {
  */
 export function createServerApp(config: Config, db: Database, log: ServerLog = DEFAULT_LOG): Hono {
   const reports = reportStore(db);
-  const tokenReader = new JwksTokenReader<TenantClient, TenantUser>({
+  const tokenReader = new JwksTokenReader<{ client: TenantClient; user: TenantUser }>({
     issuer: config.issuer,
     audience: config.apiUrl,
     clockSkewSeconds: CLOCK_SKEW_SECONDS,
     getClient: (claims) => ({ id: String(claims.client_id) }),
     getUser: (claims) => ({ id: claims.sub }),
   });
-  const resourceServer = new HonoResourceServer<TenantClient, TenantUser>({
+  const resourceServer = new HonoResourceServer<{ client: TenantClient; user: TenantUser }>({
     clockSkewSeconds: CLOCK_SKEW_SECONDS,
     resolve: () => ({ services: { tokenService: tokenReader } }),
   });
@@ -214,12 +214,12 @@ export function createServerApp(config: Config, db: Database, log: ServerLog = D
     requireOrganization,
   );
 
-  api.get("/reports", resourceServer.require({ permission: REPORTS_READ }), async (c) => {
+  api.get("/reports", resourceServer.require({ permission: [REPORTS_READ] }), async (c) => {
     const organizationId = organizationOf(c);
     return c.json({ organizationId, reports: await reports.list(organizationId) });
   });
 
-  api.post("/reports", resourceServer.require({ permission: REPORTS_WRITE }), async (c) => {
+  api.post("/reports", resourceServer.require({ permission: [REPORTS_WRITE] }), async (c) => {
     const parsed = newReport.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) {
       return c.json(
