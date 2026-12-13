@@ -5,6 +5,7 @@
   "description": "A JSON API that serves every customer organization in a Udibo Identity tenant from one deployment, with a grant-reporting bot: Hono, Postgres and drizzle.",
   "type": "module",
   "scripts": {
+    "env:init": "node init-env.ts",
     "dev": "node --watch --env-file-if-exists=.env server/index.ts",
     "start": "node --env-file-if-exists=.env server/index.ts",
     "typecheck": "tsc -b",
