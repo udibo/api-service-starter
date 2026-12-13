@@ -6,6 +6,8 @@ their verified access token and scopes every query, their permissions decide
 what they may do, and a grant on one report lets a member of that organization
 read it alone. A separate bot reports who holds grants on a report.
 
+[Set up your tenant](#set-up-your-tenant) · [Run locally](#run-it) · [Make it yours](#make-it-yours) · [Walkthrough](https://www.udibo.com/docs/identity/api-service-template)
+
 ## What you get
 
 - **Routes closed by default.** Every route registered after the protected mount
@@ -40,8 +42,9 @@ until then.
 ## What you need
 
 - Node.js 26 and pnpm.
-- A Postgres database. The official `postgres` container image runs one
-  locally; `.env.example` points at `postgres:postgres@localhost:5432`.
+- A Postgres database. With Postgres running locally, use
+  `createdb -h localhost -U postgres api_service` once or point `DATABASE_URL`
+  at an existing empty database. The example uses `postgres:postgres@localhost:5432`.
 - A Udibo Identity tenant. [udibo.com](https://www.udibo.com) shows how to get
   one.
 
@@ -68,7 +71,14 @@ until then.
 
 ```bash
 pnpm install --frozen-lockfile
-cp .env.example .env    # then fill it in
+pnpm env:init
+```
+
+`pnpm env:init` creates `.env` from `.env.example` and leaves an existing
+file untouched. Check `DATABASE_URL` and fill in the tenant
+settings below before starting the server. Keep `.env` out of Git.
+
+```bash
 pnpm db:migrate
 pnpm dev                # http://localhost:8011
 ```
