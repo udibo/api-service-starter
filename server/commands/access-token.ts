@@ -85,7 +85,7 @@ export async function runAccessToken(
       [
         "Signed in. Your access token; treat it like a password:",
         "",
-        `export TOKEN=${tokens.accessToken}`,
+        `export TOKEN=${tokens.accessToken.expose()}`,
         "",
         "Call the API with it:",
         `  curl -i ${config.apiUrl}/reports -H "Authorization: Bearer $TOKEN"`,

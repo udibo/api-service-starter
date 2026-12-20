@@ -63,7 +63,7 @@ export async function runGrantReport(
       );
     const query = new URLSearchParams({ type: REPORT_TYPE, id: reportId });
     const response = await fetch(`${config.issuer}/api/resource-grants?${query}`, {
-      headers: { authorization: `Bearer ${accessToken}` },
+      headers: { authorization: `Bearer ${accessToken.expose()}` },
       redirect: "error",
     }).catch(() => {
       throw new ReportFailure("Your tenant could not be reached at UDIBO_ISSUER.");

@@ -249,7 +249,7 @@ export function createServerApp(config: Config, db: Database, log: ServerLog = D
     const report = await reports.find(organizationId, c.req.param("id"));
     const readable =
       report !== undefined &&
-      (authorization.can(REPORTS_READ) || (await grantedOn(token.accessToken, report.id)));
+      (authorization.can(REPORTS_READ) || (await grantedOn(token.accessToken.expose(), report.id)));
     if (!readable) return c.json({ error: "not_found" }, 404);
     return c.json({ organizationId, report });
   });
