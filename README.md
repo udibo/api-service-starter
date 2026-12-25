@@ -45,8 +45,8 @@ until then.
 - A Postgres database. With Postgres running locally, use
   `createdb -h localhost -U postgres api_service` once or point `DATABASE_URL`
   at an existing empty database. The example uses `postgres:postgres@localhost:5432`.
-- A Udibo Identity tenant. [udibo.com](https://www.udibo.com) shows how to get
-  one.
+- A Udibo Identity tenant. [Create an account](https://www.udibo.com/create-account),
+  then create a tenant from the dashboard.
 
 ## Set up your tenant
 
@@ -54,7 +54,7 @@ until then.
    carrying them.
 2. Put each person in their organization: invite them from the organization's
    **Invitations** tab. Membership alone carries no permission, so give each
-   person their role inside the organization: **Directory → Organizations**, the
+   person their role inside the organization: **People → Organizations**, the
    organization, **Members**, then **App roles** beside the person, where you
    select a role under **Assign a role** and choose **Assign**. The next token
    they get carries its permissions.
@@ -145,7 +145,7 @@ It adds them only to an organization that has no reports yet.
 A member without `reports:read` in the organization can read one report once an
 administrator grants them a role carrying `reports:read` on that report:
 resource type `report`, and the report's id as the resource id. Place the grant
-from your tenant's dashboard (**Access control → Resources**) or through the
+from your tenant's dashboard (**Access → Resources**) or through the
 Management API. Revoking it ends their access on their next request. The grant
 never reaches outside the report's organization, because every lookup is scoped
 by the organization in the caller's token.
