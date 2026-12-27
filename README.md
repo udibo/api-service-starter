@@ -237,7 +237,9 @@ formatter check and the type checker.
   issuer, audience and expiry, with no clock leeway. Local checks cannot see a
   revoked token, role or grant. Only `GET /reports/:id`'s live check can, and
   it runs only for a caller whose token lacks `reports:read`. Keep token
-  lifetimes short.
+  lifetimes short: a new application with JWT access tokens defaults to 10
+  minutes. The `pnpm access-token` login has no refresh token, so run it again
+  when its token expires.
 - `pnpm-workspace.yaml` refuses any dependency version published less than
   three days ago, `@udibo/oauth2` included: when you raise a version, pick a
   release at least that old, then commit the updated `pnpm-lock.yaml`.
