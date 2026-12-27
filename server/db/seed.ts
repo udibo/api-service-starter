@@ -24,34 +24,30 @@ export interface SampleReport {
   body: string;
 }
 
-/** The reports {@linkcode seedReports} adds when it is given none. */
+/** The reports {@linkcode seedReports} adds. */
 export const SAMPLE_REPORTS: readonly SampleReport[] = [
   { title: "Quarterly revenue", body: "Revenue grew 12% over the last quarter." },
   { title: "Customer interviews", body: "Eight interviews; onboarding came up in six." },
 ];
 
 /**
- * Adds `samples`, in order, to the organization `organizationId` and returns
+ * Adds {@linkcode SAMPLE_REPORTS}, in order, to the organization `organizationId` and returns
  * how many it added. An organization that already has a report is left as it
  * is, so running it twice adds nothing.
  */
-export async function seedReports(
-  db: Database,
-  organizationId: string,
-  samples: readonly SampleReport[] = SAMPLE_REPORTS,
-): Promise<number> {
+export async function seedReports(db: Database, organizationId: string): Promise<number> {
   const [existing] = await db
     .select({ id: reports.id })
     .from(reports)
     .where(eq(reports.organizationId, organizationId))
     .limit(1);
   if (existing) return 0;
-  for (const sample of samples) {
+  for (const sample of SAMPLE_REPORTS) {
     await db
       .insert(reports)
       .values({ id: randomUUID(), organizationId, createdBy: "seed", ...sample });
   }
-  return samples.length;
+  return SAMPLE_REPORTS.length;
 }
 
 /** `pnpm db:seed <organization-id>`: seeds one organization and returns the exit code. */
